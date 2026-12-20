@@ -435,12 +435,12 @@ class VoxCraftDesktopApp(QMainWindow):
         cfg_l.setContentsMargins(16, 16, 16, 16)
         cfg_l.setSpacing(11)
 
-        cfg_l.addWidget(QLabel("TTS MODEL QUALITY (LOW → ULTRA)"))
+        cfg_l.addWidget(QLabel("VOICE MODEL (LOW → ULTRA HIGH)"))
         self.quality_combo = QComboBox()
-        self.quality_combo.addItem("Low • Lite / Offline Fast", "low")
-        self.quality_combo.addItem("Medium • Standard Neural V2", "medium")
-        self.quality_combo.addItem("High • Pro Studio HD (192kbps)", "high")
-        self.quality_combo.addItem("Ultra High • Cinema Neural (320kbps)", "ultra")
+        self.quality_combo.addItem("Low • VocalPulse Flash v2.5 (Fastest / Offline)", "low")
+        self.quality_combo.addItem("Medium • VocalPulse Turbo v2.5 (Balanced)", "medium")
+        self.quality_combo.addItem("High • VocalPulse Multilingual v2 (192kbps)", "high")
+        self.quality_combo.addItem("Ultra High • VocalPulse Cinema v3 (320kbps)", "ultra")
         self.quality_combo.setCurrentIndex(2)
         cfg_l.addWidget(self.quality_combo)
 

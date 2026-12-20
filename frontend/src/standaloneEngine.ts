@@ -63,14 +63,48 @@ export interface TtsModelTier {
   name: string;
   tier: string;
   badge: string;
+  languages: string;
+  bestFor: string[];
   desc: string;
 }
 
 export const TTS_MODEL_TIERS: TtsModelTier[] = [
-  { id: 'low', name: 'Lite / Offline Fast', tier: 'Low', badge: 'Fastest', desc: 'Instant low-latency speech & offline device TTS' },
-  { id: 'medium', name: 'Standard Neural V2', tier: 'Medium', badge: 'Balanced', desc: 'Natural human neural voices & smart Hindi/Urdu routing' },
-  { id: 'high', name: 'Pro Studio HD', tier: 'High', badge: '192 kbps', desc: 'Broadcast clarity mastering & crisp vocal EQ' },
-  { id: 'ultra', name: 'Ultra Cinema Neural', tier: 'Ultra High', badge: '320 kbps', desc: 'Maximum expressive depth & cinema mastering' },
+  {
+    id: 'low',
+    name: 'VocalPulse Flash v2.5',
+    tier: 'Low Latency',
+    badge: '~75ms • 48 kbps',
+    languages: 'Hindi, English & Offline',
+    bestFor: ['Fast Drafts', 'Offline Mode', 'Low Data'],
+    desc: 'Ultra-fast low-latency model like Eleven Flash v2.5 with offline device fallback.',
+  },
+  {
+    id: 'medium',
+    name: 'VocalPulse Turbo v2.5',
+    tier: 'Medium • Fast',
+    badge: 'Balanced • 128 kbps',
+    languages: 'Hindi, Hinglish, Urdu, English',
+    bestFor: ['YouTube Shorts', 'Reels', 'Podcasts'],
+    desc: 'Crisp conversational neural speech with automatic Hindi/Urdu script routing.',
+  },
+  {
+    id: 'high',
+    name: 'VocalPulse Multilingual v2',
+    tier: 'High • Studio',
+    badge: 'Popular • 192 kbps',
+    languages: '70+ Languages + Hindi Studio',
+    bestFor: ['Voice Cloning', 'YouTube', 'Ads'],
+    desc: 'Emotionally rich human voices with broadcast clarity EQ & compression.',
+  },
+  {
+    id: 'ultra',
+    name: 'VocalPulse Cinema v3',
+    tier: 'Ultra High',
+    badge: 'Best • 320 kbps',
+    languages: 'Expressive & Multilingual Pro',
+    bestFor: ['Audiobooks', 'Cinema', 'Voice Design'],
+    desc: 'Flagship ElevenLabs-style human realism with warm resonance and 320kbps mastering.',
+  },
 ];
 
 export interface LocalUser {

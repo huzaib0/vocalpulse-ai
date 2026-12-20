@@ -179,6 +179,7 @@ export function App() {
   // App Download / Cloud / Google Auth Modal state
   const [showGetApp, setShowGetApp] = useState(false);
   const [showAuthModal, setShowAuthModal] = useState(false);
+  const [showModelModal, setShowModelModal] = useState(false);
   const [serverUrl, setServerUrl] = useState<string>(getInitialServerUrl);
   const [standaloneMode, setStandaloneMode] = useState<boolean>(() => isNativeCapacitor() && !getInitialServerUrl());
   const [networkInfo, setNetworkInfo] = useState<NetworkInfo | null>(null);
@@ -1337,8 +1338,18 @@ export function App() {
 
               <div className="vs-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
                 <div>
-                  <div style={{ fontSize: 11.5, fontWeight: 700, color: '#94a3b8', marginBottom: 7, letterSpacing: '0.04em' }}>
-                    TTS MODEL QUALITY (LOW → ULTRA HIGH)
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 7 }}>
+                    <span style={{ fontSize: 11.5, fontWeight: 700, color: '#94a3b8', letterSpacing: '0.04em' }}>
+                      MODEL (ELEVENLABS TIERS)
+                    </span>
+                    <button
+                      type="button"
+                      className="vs-chip"
+                      style={{ padding: '2px 8px', fontSize: 10.5, borderColor: 'rgba(56,189,248,0.4)', color: '#38bdf8' }}
+                      onClick={() => setShowModelModal(true)}
+                    >
+                      All Models
+                    </button>
                   </div>
                   <div className="vs-tier-grid">
                     {TTS_MODEL_TIERS.map((tier) => (
@@ -1350,13 +1361,13 @@ export function App() {
                         title={tier.desc}
                       >
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
-                          <span style={{ fontSize: 12, fontWeight: 800 }}>{tier.tier}</span>
-                          <span style={{ fontSize: 10, color: qualityTier === tier.id ? '#38bdf8' : '#94a3b8', fontWeight: 700 }}>
+                          <span style={{ fontSize: 11.5, fontWeight: 800 }}>{tier.tier}</span>
+                          <span style={{ fontSize: 9.5, color: qualityTier === tier.id ? '#38bdf8' : '#94a3b8', fontWeight: 700 }}>
                             {tier.badge}
                           </span>
                         </div>
-                        <span style={{ fontSize: 11, color: '#cbd5e1', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                          {tier.name}
+                        <span style={{ fontSize: 11, color: '#e2e8f0', fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {tier.name.replace('VocalPulse ', '')}
                         </span>
                       </button>
                     ))}
@@ -1966,6 +1977,64 @@ export function App() {
           <span>History</span>
         </button>
       </nav>
+
+      {/* ElevenLabs-style Model Picker Modal */}
+      {showModelModal && (
+        <div className="vs-modal-backdrop" onClick={() => setShowModelModal(false)}>
+          <div className="vs-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Select Speech Model">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <Sparkles size={19} color="#38bdf8" />
+                <h2 style={{ margin: 0, fontSize: 18, fontWeight: 800 }}>Select Voice Model (Low → Ultra High)</h2>
+              </div>
+              <button className="vs-btn" style={{ padding: '6px 9px' }} onClick={() => setShowModelModal(false)} aria-label="Close">
+                <X size={15} />
+              </button>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {TTS_MODEL_TIERS.map((tier) => {
+                const active = qualityTier === tier.id;
+                return (
+                  <button
+                    key={tier.id}
+                    type="button"
+                    className={`vs-tier-card ${active ? 'active' : ''}`}
+                    style={{ padding: 14, gap: 6 }}
+                    onClick={() => {
+                      setQualityTier(tier.id);
+                      setShowModelModal(false);
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%', gap: 8 }}>
+                      <strong style={{ fontSize: 14.5 }}>{tier.name}</strong>
+                      <span
+                        className="vs-chip"
+                        style={{
+                          fontSize: 10.5,
+                          borderColor: active ? '#38bdf8' : undefined,
+                          color: active ? '#38bdf8' : '#cbd5e1',
+                        }}
+                      >
+                        {tier.tier} • {tier.badge}
+                      </span>
+                    </div>
+                    <div style={{ fontSize: 12.5, color: '#cbd5e1', lineHeight: 1.45 }}>{tier.desc}</div>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 2 }}>
+                      <span className="vs-chip" style={{ fontSize: 10.5 }}>{tier.languages}</span>
+                      {tier.bestFor.map((tag) => (
+                        <span key={tag} className="vs-chip" style={{ fontSize: 10.5, color: '#94a3b8' }}>
+                          {tag}
+                        </span>
+                      ))}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Sign Up / Log In & Account Modal */}
       {showAuthModal && (
