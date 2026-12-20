@@ -23,3 +23,6 @@ outputs/*.wav
 outputs/history.json
 voices/custom_voices.json
 voices/samples/
+.app_secret
+vocalpulse.db
+users/
