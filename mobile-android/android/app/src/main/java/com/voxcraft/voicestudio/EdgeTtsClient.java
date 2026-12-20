@@ -15,6 +15,7 @@ import java.util.TimeZone;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -96,9 +97,10 @@ public final class EdgeTtsClient {
     private static volatile double clockSkewSeconds = 0.0;
     private static final SecureRandom RNG = new SecureRandom();
     private static final OkHttpClient HTTP_CLIENT = new OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(45, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
+        .pingInterval(20, TimeUnit.SECONDS)
         .build();
 
     private EdgeTtsClient() {}
@@ -400,12 +402,31 @@ public final class EdgeTtsClient {
         }
     }
 
-    private static List<String> splitTextForTts(String text, int maxChars) {
+    private static List<String> splitTextForTts(String text, int maxUtf8Bytes) {
         List<String> chunks = new ArrayList<>();
         String remaining = sanitizeText(text);
-        while (remaining.length() > maxChars) {
+        while (!remaining.isEmpty()) {
+            if (remaining.getBytes(StandardCharsets.UTF_8).length <= maxUtf8Bytes) {
+                chunks.add(remaining);
+                break;
+            }
+            // Binary/linear trim by UTF-8 byte budget (important for 3-byte Hindi Devanagari chars)
+            int end = Math.min(remaining.length(), maxUtf8Bytes);
+            while (end > 1 && remaining.substring(0, end).getBytes(StandardCharsets.UTF_8).length > maxUtf8Bytes) {
+                end -= Math.max(1, (end - 1) / 8);
+            }
+            while (end < remaining.length()
+                && remaining.substring(0, end + 1).getBytes(StandardCharsets.UTF_8).length <= maxUtf8Bytes) {
+                end++;
+            }
+            // Avoid splitting a surrogate pair
+            if (end > 1 && end < remaining.length() && Character.isHighSurrogate(remaining.charAt(end - 1))) {
+                end--;
+            }
+
             int splitAt = -1;
-            for (int i = maxChars; i >= maxChars / 2; i--) {
+            int minBound = Math.max(1, end / 2);
+            for (int i = end - 1; i >= minBound; i--) {
                 char c = remaining.charAt(i);
                 if (c == '।' || c == '.' || c == '!' || c == '?' || c == '\n') {
                     splitAt = i + 1;
@@ -413,32 +434,42 @@ public final class EdgeTtsClient {
                 }
             }
             if (splitAt < 0) {
-                for (int i = maxChars; i >= maxChars / 2; i--) {
+                for (int i = end - 1; i >= minBound; i--) {
                     if (Character.isWhitespace(remaining.charAt(i))) {
                         splitAt = i + 1;
                         break;
                     }
                 }
             }
-            if (splitAt < 0) splitAt = maxChars;
+            if (splitAt < 1) splitAt = Math.max(1, end);
             String part = remaining.substring(0, splitAt).trim();
             if (!part.isEmpty()) chunks.add(part);
             remaining = remaining.substring(splitAt).trim();
         }
-        if (!remaining.isEmpty()) chunks.add(remaining);
         return chunks;
     }
 
     public static byte[] synthesizeMp3(String text, String voice, String rate, String pitch, String volume) throws Exception {
-        List<String> chunks = splitTextForTts(text, 1400);
+        List<String> chunks = splitTextForTts(text, 1600);
         if (chunks.isEmpty()) throw new IOException("Text is empty");
         ByteArrayOutputStream combined = new ByteArrayOutputStream();
         for (String chunk : chunks) {
-            byte[] part;
-            try {
-                part = synthesizeOnce(chunk, voice, rate, pitch, volume);
-            } catch (ClockSkewException skewEx) {
-                part = synthesizeOnce(chunk, voice, rate, pitch, volume);
+            byte[] part = null;
+            Exception lastErr = null;
+            for (int attempt = 0; attempt < 3; attempt++) {
+                try {
+                    part = synthesizeOnce(chunk, voice, rate, pitch, volume);
+                    lastErr = null;
+                    break;
+                } catch (ClockSkewException skewEx) {
+                    lastErr = skewEx;
+                } catch (Exception ex) {
+                    lastErr = ex;
+                    try { Thread.sleep(600L * (attempt + 1)); } catch (InterruptedException ignored) {}
+                }
+            }
+            if (part == null) {
+                throw (lastErr != null) ? lastErr : new IOException("TTS synthesis failed");
             }
             combined.write(part);
         }
@@ -470,6 +501,7 @@ public final class EdgeTtsClient {
 
         ByteArrayOutputStream audioOut = new ByteArrayOutputStream();
         CountDownLatch latch = new CountDownLatch(1);
+        AtomicBoolean turnEnded = new AtomicBoolean(false);
         AtomicReference<Throwable> errRef = new AtomicReference<>();
 
         WebSocket ws = HTTP_CLIENT.newWebSocket(req, new WebSocketListener() {
@@ -500,6 +532,7 @@ public final class EdgeTtsClient {
             @Override
             public void onMessage(WebSocket webSocket, String message) {
                 if (message.contains("Path:turn.end")) {
+                    turnEnded.set(true);
                     webSocket.close(1000, "done");
                     latch.countDown();
                 }
@@ -519,12 +552,22 @@ public final class EdgeTtsClient {
             }
 
             @Override
+            public void onClosing(WebSocket webSocket, int code, String reason) {
+                webSocket.close(1000, null);
+                latch.countDown();
+            }
+
+            @Override
             public void onClosed(WebSocket webSocket, int code, String reason) {
                 latch.countDown();
             }
 
             @Override
             public void onFailure(WebSocket webSocket, Throwable t, Response response) {
+                if (turnEnded.get()) {
+                    latch.countDown();
+                    return;
+                }
                 if (response != null && response.code() == 403) {
                     String dateHeader = response.header("Date");
                     if (dateHeader != null) {
@@ -545,7 +588,7 @@ public final class EdgeTtsClient {
             }
         });
 
-        boolean completed = latch.await(45, TimeUnit.SECONDS);
+        boolean completed = latch.await(60, TimeUnit.SECONDS);
         if (!completed) {
             ws.cancel();
             throw new IOException("TTS synthesis timed out");
