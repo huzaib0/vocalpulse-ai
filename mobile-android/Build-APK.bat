@@ -16,6 +16,6 @@ pause
 exit /b 0
 :err
 echo.
-echo Build failed. Make sure Java JDK 17+ and Android SDK (ANDROID_HOME) are installed.
+echo Build failed. Make sure Java JDK 21+ and Android SDK (ANDROID_HOME) are installed.
 pause
 exit /b 1

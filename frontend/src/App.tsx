@@ -25,50 +25,22 @@ import {
   Zap,
 } from 'lucide-react';
 
-interface VoiceInfo {
-  id: string;
-  name: string;
-  tagline: string;
-  locale: string;
-  gender: string;
-  featured: boolean;
-  kind?: 'neural' | 'cloned' | 'designed' | 'hindi-studio';
-}
-
-interface CustomVoice {
-  id: string;
-  kind: 'cloned' | 'designed';
-  name: string;
-  tagline: string;
-  gender: string;
-  accent: string;
-  pitch: number;
-  formantShift: number;
-  bassDb: number;
-  trebleDb: number;
-  analysis?: {
-    durationSec: number;
-    f0Hz: number;
-    centroidHz: number;
-    inferredGender: string;
-  };
-  createdAt: string;
-}
-
-interface HistoryEntry {
-  id: string;
-  filename: string;
-  audioUrl: string;
-  text: string;
-  voice: string;
-  voiceLabel: string;
-  rate: number;
-  pitch: number;
-  volume: number;
-  mode: 'speech' | 'dialogue' | 'stream';
-  createdAt: string;
-  sizeBytes: number;
-}
+import {
+  type CustomVoice,
+  type HistoryEntry,
+  type VoiceInfo,
+  getNativePlugin,
+  getStandaloneHistory,
+  getStandaloneVoices,
+  isNativeCapacitor,
+  saveAudioTrackToDevice,
+  standaloneCloneVoice,
+  standaloneDeleteCustomVoice,
+  standaloneDeleteHistory,
+  standaloneDesignVoice,
+  standaloneGenerate,
+  standaloneGenerateDialogue,
+} from './standaloneEngine';
 
 interface DialogueLine {
   id: string;
@@ -93,7 +65,7 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
 }
 
-const SERVER_URL_KEY = 'voxcraft_server_url';
+const SERVER_URL_KEY = 'vocalpulse_server_url';
 
 function getInitialServerUrl(): string {
   try {
@@ -101,9 +73,6 @@ function getInitialServerUrl(): string {
     if (saved !== null) return saved;
   } catch {
     // ignore
-  }
-  if (typeof window !== 'undefined' && (window.location.protocol === 'capacitor:' || (window.location.hostname === 'localhost' && window.location.port === ''))) {
-    return 'http://10.189.62.166:8010';
   }
   return '';
 }
@@ -182,6 +151,7 @@ export function App() {
   // App Download / Install Modal state
   const [showGetApp, setShowGetApp] = useState(false);
   const [serverUrl, setServerUrl] = useState<string>(getInitialServerUrl);
+  const [standaloneMode, setStandaloneMode] = useState<boolean>(() => isNativeCapacitor() && !getInitialServerUrl());
   const [networkInfo, setNetworkInfo] = useState<NetworkInfo | null>(null);
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
@@ -250,34 +220,70 @@ export function App() {
   };
 
   const resolveAudioUrl = (audioUrl: string) =>
-    audioUrl.startsWith('http') ? audioUrl : apiUrl(audioUrl);
+    audioUrl.startsWith('http') || audioUrl.startsWith('blob:') || audioUrl.startsWith('data:')
+      ? audioUrl
+      : apiUrl(audioUrl);
 
-  const refreshData = async () => {
-    const [vData, hData] = await Promise.all([
-      fetch(apiUrl('/api/voices')).then((r) => r.json()),
-      fetch(apiUrl('/api/history')).then((r) => r.json()),
-    ]);
-    if (vData.voices) setVoices(vData.voices);
-    if (vData.customVoices) setCustomVoices(vData.customVoices);
-    if (hData.items) {
-      setHistory(hData.items);
-      if (!activeTrack && hData.items.length > 0) setActiveTrack(hData.items[0]);
+  const shouldUseStandalone = (overrideUrl?: string) => {
+    const activeUrl = (overrideUrl ?? serverUrl).trim();
+    if (isNativeCapacitor() && !activeUrl) return true;
+    return standaloneMode && !activeUrl;
+  };
+
+  const refreshData = async (overrideUrl?: string) => {
+    const activeUrl = (overrideUrl ?? serverUrl).trim().replace(/\/+$/, '');
+    const mkUrl = (p: string) => (activeUrl ? `${activeUrl}${p}` : p);
+
+    if (shouldUseStandalone(overrideUrl)) {
+      setStandaloneMode(true);
+      const [vData, hItems] = await Promise.all([getStandaloneVoices(), getStandaloneHistory()]);
+      setVoices(vData.voices);
+      setCustomVoices(vData.customVoices);
+      setHistory(hItems);
+      if (!activeTrack && hItems.length > 0) setActiveTrack(hItems[0]);
+      return;
+    }
+
+    try {
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 3200);
+      const [vData, hData] = await Promise.all([
+        fetch(mkUrl('/api/voices'), { signal: controller.signal }).then((r) => r.json()),
+        fetch(mkUrl('/api/history'), { signal: controller.signal }).then((r) => r.json()),
+      ]);
+      window.clearTimeout(timer);
+      setStandaloneMode(false);
+      if (vData.voices) setVoices(vData.voices);
+      if (vData.customVoices) setCustomVoices(vData.customVoices);
+      if (hData.items) {
+        setHistory(hData.items);
+        if (!activeTrack && hData.items.length > 0) setActiveTrack(hData.items[0]);
+      }
+    } catch {
+      // Seamless automatic switch to On-Device Standalone mode when server is unreachable
+      setStandaloneMode(true);
+      const [vData, hItems] = await Promise.all([getStandaloneVoices(), getStandaloneHistory()]);
+      setVoices(vData.voices);
+      setCustomVoices(vData.customVoices);
+      setHistory(hItems);
+      if (!activeTrack && hItems.length > 0) setActiveTrack(hItems[0]);
+      if (activeUrl) {
+        throw new Error(`Server ${activeUrl} unreachable — switched to On-Device Mode.`);
+      }
     }
   };
 
   useEffect(() => {
     refreshData()
-      .catch(() =>
-        setError(
-          `Could not connect to Voice Studio backend (${serverUrl || 'http://127.0.0.1:8010'}). Check Get App → Server URL.`
-        )
-      )
+      .catch(() => {})
       .finally(() => setLoadingVoices(false));
 
-    fetch(apiUrl('/api/network-info'))
-      .then((r) => r.json())
-      .then((info) => setNetworkInfo(info))
-      .catch(() => {});
+    if (!isNativeCapacitor() || serverUrl.trim()) {
+      fetch(apiUrl('/api/network-info'))
+        .then((r) => r.json())
+        .then((info) => setNetworkInfo(info))
+        .catch(() => {});
+    }
 
     const onInstallPrompt = (e: Event) => {
       e.preventDefault();
@@ -356,6 +362,22 @@ export function App() {
     setGenerating(true);
     setError(null);
     try {
+      if (standaloneMode || (isNativeCapacitor() && !serverUrl.trim())) {
+        const created = await standaloneGenerate({
+          text: targetText,
+          voice: targetVoice,
+          rate: targetRate,
+          pitch: targetPitch,
+          volume: targetVolume,
+        });
+        if (created.latencyMs !== undefined) {
+          setLatencyLabel(`⚡ On-Device in ${created.latencyMs} ms`);
+        }
+        setHistory((prev) => [created, ...prev.filter((i) => i.id !== created.id)]);
+        playUrl(created);
+        return;
+      }
+
       const res = await fetch(apiUrl('/api/generate'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -396,8 +418,8 @@ export function App() {
       currentVoiceObj?.kind === 'designed' ||
       currentVoiceObj?.kind === 'hindi-studio';
 
-    // Use full buffered DSP synthesis when custom EQ/formant shaping is active or long script
-    if (!fastStream || isDspProfile || text.trim().length > 1800) {
+    // Use full buffered DSP synthesis when custom EQ/formant shaping is active, long script, or standalone device mode
+    if (standaloneMode || isNativeCapacitor() || !fastStream || isDspProfile || text.trim().length > 1800) {
       await generateBuffered(text, selectedVoice, rate, pitch, volume);
       return;
     }
@@ -527,6 +549,25 @@ export function App() {
     setError(null);
     setNotice(null);
     try {
+      if (standaloneMode || (isNativeCapacitor() && !serverUrl.trim())) {
+        const res = await standaloneCloneVoice({
+          file: cloneFile,
+          name: cloneName,
+          accent: cloneAccent,
+          gender: cloneGender,
+          notes: cloneNotes,
+          sampleText: `नमस्ते, यह ${cloneName.trim()} की क्लोन की गई आवाज़ है।`,
+        });
+        await refreshData();
+        setSelectedVoice(res.voice.id);
+        setCloneFile(null);
+        playUrl(res.preview);
+        setNotice(
+          `Cloned "${res.voice.name}" on-device! Measured pitch: ${res.voice.analysis?.f0Hz} Hz (${res.voice.gender}). Selected in Studio.`
+        );
+        return;
+      }
+
       const fd = new FormData();
       fd.append('name', cloneName.trim());
       fd.append('accent', cloneAccent);
@@ -562,6 +603,31 @@ export function App() {
     setError(null);
     setNotice(null);
     try {
+      if (standaloneMode || (isNativeCapacitor() && !serverUrl.trim())) {
+        const res = await standaloneDesignVoice({
+          name: designName,
+          prompt: designPrompt,
+          gender: designGender,
+          age: designAge,
+          accent: designAccent,
+          pitch: designPitch,
+          depth: designDepth,
+          speed: designSpeed,
+          warmth: designWarmth,
+          crispness: designCrispness,
+          reverb: designReverb,
+          sampleText: designSampleText,
+          saveVoice,
+        });
+        playUrl(res.preview);
+        if (saveVoice && res.voice) {
+          await refreshData();
+          setSelectedVoice(res.voice.id);
+          setNotice(`Saved designed voice "${res.voice.name}" on-device!`);
+        }
+        return;
+      }
+
       const res = await fetch(apiUrl('/api/design-voice'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -613,6 +679,11 @@ export function App() {
   };
 
   const handleDeleteCustomVoice = async (id: string) => {
+    if (standaloneMode || (isNativeCapacitor() && !serverUrl.trim())) {
+      standaloneDeleteCustomVoice(id);
+      await refreshData();
+      return;
+    }
     await fetch(apiUrl(`/api/custom-voices/${id}`), { method: 'DELETE' });
     await refreshData();
   };
@@ -623,6 +694,25 @@ export function App() {
     setGenerating(true);
     setError(null);
     try {
+      if (standaloneMode || (isNativeCapacitor() && !serverUrl.trim())) {
+        const created = await standaloneGenerateDialogue({
+          title: 'Dialogue',
+          lines: valid.map((l) => ({
+            speaker: l.speaker,
+            voice: l.voice,
+            text: l.text,
+            rate: l.rate,
+            pitch: l.pitch,
+          })),
+        });
+        if (created.latencyMs !== undefined) {
+          setLatencyLabel(`⚡ On-Device Dialogue (${created.latencyMs} ms)`);
+        }
+        setHistory((prev) => [created, ...prev]);
+        playUrl(created);
+        return;
+      }
+
       const res = await fetch(apiUrl('/api/generate-dialogue'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -655,8 +745,33 @@ export function App() {
   };
 
   const handleDeleteHistory = async (id: string) => {
+    if (standaloneMode || (isNativeCapacitor() && !serverUrl.trim())) {
+      await standaloneDeleteHistory(id);
+      setHistory((prev) => prev.filter((item) => item.id !== id));
+      return;
+    }
     await fetch(apiUrl(`/api/history/${id}`), { method: 'DELETE' });
     setHistory((prev) => prev.filter((item) => item.id !== id));
+  };
+
+  const handleDownloadTrack = async (track: HistoryEntry) => {
+    try {
+      if (getNativePlugin()) {
+        const saved = await saveAudioTrackToDevice(track);
+        if (saved) {
+          setNotice(`Saved MP3 to ${saved}`);
+          return;
+        }
+      }
+      const a = document.createElement('a');
+      a.href = resolveAudioUrl(track.audioUrl);
+      a.download = track.filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Download failed');
+    }
   };
 
   const togglePlay = () => {
@@ -1394,9 +1509,9 @@ export function App() {
                       <button className="vs-btn" onClick={() => playUrl(item)}>
                         <Play size={14} /> Play
                       </button>
-                      <a className="vs-btn" href={resolveAudioUrl(item.audioUrl)} download={item.filename} style={{ textDecoration: 'none' }}>
+                      <button className="vs-btn" onClick={() => handleDownloadTrack(item)}>
                         <Download size={14} /> MP3
-                      </a>
+                      </button>
                       <button className="vs-btn" style={{ color: '#f87171' }} onClick={() => handleDeleteHistory(item.id)}>
                         <Trash2 size={14} />
                       </button>
@@ -1463,10 +1578,10 @@ export function App() {
         </div>
 
         {activeTrack && (
-          <a className="vs-btn" href={resolveAudioUrl(activeTrack.audioUrl)} download={activeTrack.filename} style={{ textDecoration: 'none', flexShrink: 0 }}>
+          <button className="vs-btn" onClick={() => handleDownloadTrack(activeTrack)} style={{ flexShrink: 0 }}>
             <Download size={14} />
             <span>MP3</span>
-          </a>
+          </button>
         )}
       </footer>
 
@@ -1571,26 +1686,49 @@ export function App() {
                     {copiedUrl ? 'Copied' : 'Copy'}
                   </button>
                 </div>
-                <div style={{ fontSize: 11.5, color: '#a1a1aa', lineHeight: 1.5, marginBottom: 10 }}>
-                  If using the Android APK, set your laptop Voice Server URL below:
+                <div style={{ fontSize: 12, color: '#34d399', fontWeight: 700, marginBottom: 8 }}>
+                  {standaloneMode
+                    ? 'Active Mode: On-Device Standalone (Works anywhere on this phone!)'
+                    : `Active Mode: Connected Server (${serverUrl || 'Local Server'})`}
                 </div>
-                <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <div style={{ fontSize: 11.5, color: '#a1a1aa', lineHeight: 1.5, marginBottom: 10 }}>
+                  Optional Cloud / Laptop Server URL (leave blank to run fully inside this device):
+                </div>
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
                   <input
                     className="vs-input"
-                    placeholder="http://10.189.62.166:8010"
+                    style={{ flex: 1, minWidth: 180 }}
+                    placeholder="Optional: http://192.168.1.10:8010"
                     value={serverUrl}
                     onChange={(e) => setServerUrl(e.target.value)}
                   />
                   <button
                     className="vs-btn vs-btn-primary"
                     onClick={() => {
-                      localStorage.setItem(SERVER_URL_KEY, serverUrl.trim());
+                      const nextUrl = serverUrl.trim();
+                      localStorage.setItem(SERVER_URL_KEY, nextUrl);
                       setError(null);
-                      refreshData().catch(() => setError('Could not connect to that Server URL.'));
+                      refreshData(nextUrl)
+                        .then(() => setNotice(nextUrl ? `Connected to ${nextUrl}` : 'Switched to On-Device Mode!'))
+                        .catch((err) => setError(err instanceof Error ? err.message : 'Could not connect to that Server URL.'));
                     }}
                   >
                     Save
                   </button>
+                  {serverUrl.trim() && (
+                    <button
+                      className="vs-btn"
+                      onClick={() => {
+                        setServerUrl('');
+                        localStorage.setItem(SERVER_URL_KEY, '');
+                        setError(null);
+                        setStandaloneMode(true);
+                        refreshData('').then(() => setNotice('Switched to On-Device Mode!'));
+                      }}
+                    >
+                      Use On-Device
+                    </button>
+                  )}
                 </div>
               </div>
 
