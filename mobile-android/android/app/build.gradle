@@ -4,7 +4,7 @@ android {
     namespace "com.voxcraft.voicestudio"
     compileSdk rootProject.ext.compileSdkVersion
     defaultConfig {
-        applicationId "com.voxcraft.voicestudio"
+        applicationId "com.vocalpulse.voicestudio"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 1

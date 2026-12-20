@@ -1553,12 +1553,12 @@ export function App() {
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
                   <a
                     className="vs-btn vs-btn-primary"
-                    href="https://github.com/huzaib0/vocalpulse-ai/releases"
+                    href="https://github.com/huzaib0/vocalpulse-ai/releases/download/v1.0.0/VocalPulseAI.apk"
                     target="_blank"
                     rel="noreferrer"
                     style={{ textDecoration: 'none' }}
                   >
-                    <Download size={14} /> Download Android APK (Releases)
+                    <Download size={14} /> Download Android APK (.apk)
                   </a>
                 </div>
                 <div style={{ fontSize: 12.5, color: '#d4d4d8', lineHeight: 1.55, marginBottom: 10 }}>
