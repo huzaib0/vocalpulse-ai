@@ -400,12 +400,49 @@ public final class EdgeTtsClient {
         }
     }
 
-    public static byte[] synthesizeMp3(String text, String voice, String rate, String pitch, String volume) throws Exception {
-        try {
-            return synthesizeOnce(text, voice, rate, pitch, volume);
-        } catch (ClockSkewException skewEx) {
-            return synthesizeOnce(text, voice, rate, pitch, volume);
+    private static List<String> splitTextForTts(String text, int maxChars) {
+        List<String> chunks = new ArrayList<>();
+        String remaining = sanitizeText(text);
+        while (remaining.length() > maxChars) {
+            int splitAt = -1;
+            for (int i = maxChars; i >= maxChars / 2; i--) {
+                char c = remaining.charAt(i);
+                if (c == '।' || c == '.' || c == '!' || c == '?' || c == '\n') {
+                    splitAt = i + 1;
+                    break;
+                }
+            }
+            if (splitAt < 0) {
+                for (int i = maxChars; i >= maxChars / 2; i--) {
+                    if (Character.isWhitespace(remaining.charAt(i))) {
+                        splitAt = i + 1;
+                        break;
+                    }
+                }
+            }
+            if (splitAt < 0) splitAt = maxChars;
+            String part = remaining.substring(0, splitAt).trim();
+            if (!part.isEmpty()) chunks.add(part);
+            remaining = remaining.substring(splitAt).trim();
         }
+        if (!remaining.isEmpty()) chunks.add(remaining);
+        return chunks;
+    }
+
+    public static byte[] synthesizeMp3(String text, String voice, String rate, String pitch, String volume) throws Exception {
+        List<String> chunks = splitTextForTts(text, 1400);
+        if (chunks.isEmpty()) throw new IOException("Text is empty");
+        ByteArrayOutputStream combined = new ByteArrayOutputStream();
+        for (String chunk : chunks) {
+            byte[] part;
+            try {
+                part = synthesizeOnce(chunk, voice, rate, pitch, volume);
+            } catch (ClockSkewException skewEx) {
+                part = synthesizeOnce(chunk, voice, rate, pitch, volume);
+            }
+            combined.write(part);
+        }
+        return combined.toByteArray();
     }
 
     private static final class ClockSkewException extends Exception {

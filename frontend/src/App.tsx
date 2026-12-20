@@ -521,8 +521,10 @@ export function App() {
         if (ev.data.size > 0) recordedChunksRef.current.push(ev.data);
       };
       mr.onstop = () => {
-        const blob = new Blob(recordedChunksRef.current, { type: 'audio/webm' });
-        const file = new File([blob], `mic_sample_${Date.now()}.webm`, { type: 'audio/webm' });
+        const mime = mr.mimeType || 'audio/webm';
+        const ext = mime.includes('mp4') ? 'm4a' : mime.includes('ogg') ? 'ogg' : 'webm';
+        const blob = new Blob(recordedChunksRef.current, { type: mime });
+        const file = new File([blob], `mic_sample_${Date.now()}.${ext}`, { type: mime });
         setCloneFile(file);
         stream.getTracks().forEach((t) => t.stop());
       };
@@ -1653,9 +1655,11 @@ export function App() {
                   >
                     <Download size={14} /> Download Windows (.exe)
                   </a>
-                  <a className="vs-btn" href={apiUrl('/api/download-app')} download="VocalPulse-AI-App.zip" style={{ textDecoration: 'none' }}>
-                    <Download size={14} /> Portable ZIP
-                  </a>
+                  {!isNativeCapacitor() && !standaloneMode && (
+                    <a className="vs-btn" href={apiUrl('/api/download-app')} download="VocalPulse-AI-App.zip" style={{ textDecoration: 'none' }}>
+                      <Download size={14} /> Portable ZIP
+                    </a>
+                  )}
                 </div>
               </div>
 
@@ -1676,16 +1680,20 @@ export function App() {
                     <Download size={14} /> Download Android APK (.apk)
                   </a>
                 </div>
-                <div style={{ fontSize: 12.5, color: '#d4d4d8', lineHeight: 1.55, marginBottom: 10 }}>
-                  Connect your phone to the same Wi-Fi (or phone hotspot) as your laptop, open this Wi-Fi URL in Chrome/Safari, and tap <strong>Add to Home Screen / Install App</strong>:
-                </div>
-                <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 8 }}>
-                  <input className="vs-input" readOnly value={networkInfo?.mobileUrl || 'http://127.0.0.1:8010'} />
-                  <button className="vs-btn" onClick={copyMobileUrl}>
-                    {copiedUrl ? <Check size={14} color="#34d399" /> : <Copy size={14} />}
-                    {copiedUrl ? 'Copied' : 'Copy'}
-                  </button>
-                </div>
+                {!isNativeCapacitor() && (
+                  <>
+                    <div style={{ fontSize: 12.5, color: '#d4d4d8', lineHeight: 1.55, marginBottom: 10 }}>
+                      Connect your phone to the same Wi-Fi (or phone hotspot) as your laptop, open this Wi-Fi URL in Chrome/Safari, and tap <strong>Add to Home Screen / Install App</strong>:
+                    </div>
+                    <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 8 }}>
+                      <input className="vs-input" readOnly value={networkInfo?.mobileUrl || 'http://127.0.0.1:8010'} />
+                      <button className="vs-btn" onClick={copyMobileUrl}>
+                        {copiedUrl ? <Check size={14} color="#34d399" /> : <Copy size={14} />}
+                        {copiedUrl ? 'Copied' : 'Copy'}
+                      </button>
+                    </div>
+                  </>
+                )}
                 <div style={{ fontSize: 12, color: '#34d399', fontWeight: 700, marginBottom: 8 }}>
                   {standaloneMode
                     ? 'Active Mode: On-Device Standalone (Works anywhere on this phone!)'

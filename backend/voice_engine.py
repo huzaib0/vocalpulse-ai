@@ -4,45 +4,66 @@ import subprocess
 import tempfile
 import wave
 from pathlib import Path
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 import numpy as np
 
 
-def find_ffmpeg() -> str:
-    return shutil.which("ffmpeg") or "ffmpeg"
+def find_ffmpeg() -> Optional[str]:
+    return shutil.which("ffmpeg")
+
+
+def _decode_wav_samples(wav_path: Path) -> Tuple[np.ndarray, int]:
+    """Read PCM16 mono/stereo WAV file into normalized float32 mono samples."""
+    with wave.open(str(wav_path), "rb") as wf:
+        n_channels = wf.getnchannels()
+        sampwidth = wf.getsampwidth()
+        n_frames = wf.getnframes()
+        sr = wf.getframerate()
+        raw = wf.readframes(n_frames)
+    if sampwidth == 2:
+        data = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+    elif sampwidth == 1:
+        data = (np.frombuffer(raw, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
+    else:
+        raise ValueError(f"Unsupported WAV bit depth ({sampwidth * 8}-bit); install ffmpeg for this format.")
+    if n_channels > 1:
+        data = data.reshape(-1, n_channels).mean(axis=1)
+    return data, sr
 
 
 def analyze_voice_sample(audio_path: Path) -> Dict[str, Any]:
-    """Decode an uploaded/recorded voice sample via ffmpeg and extract F0 pitch & timbre metrics."""
+    """Decode an uploaded/recorded voice sample (via ffmpeg or native WAV fallback) and extract F0 pitch & timbre."""
     ffmpeg_bin = find_ffmpeg()
     with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
         wav_path = Path(tmp.name)
 
     try:
-        cmd = [
-            ffmpeg_bin,
-            "-y",
-            "-i",
-            str(audio_path),
-            "-ac",
-            "1",
-            "-ar",
-            "16000",
-            "-sample_fmt",
-            "s16",
-            str(wav_path),
-        ]
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
-        if proc.returncode != 0 or not wav_path.exists():
-            raise RuntimeError(f"FFmpeg decode error: {proc.stderr[-300:]}")
+        if ffmpeg_bin:
+            cmd = [
+                ffmpeg_bin,
+                "-y",
+                "-i",
+                str(audio_path),
+                "-ac",
+                "1",
+                "-ar",
+                "16000",
+                "-sample_fmt",
+                "s16",
+                str(wav_path),
+            ]
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+            if proc.returncode != 0 or not wav_path.exists():
+                raise RuntimeError(f"FFmpeg decode error: {proc.stderr[-300:]}")
+            samples, sr = _decode_wav_samples(wav_path)
+        elif audio_path.suffix.lower() == ".wav":
+            samples, sr = _decode_wav_samples(audio_path)
+        else:
+            raise RuntimeError(
+                "FFmpeg is not installed on this PC. Please record using the Mic button or upload a .wav sample."
+            )
 
-        with wave.open(str(wav_path), "rb") as wf:
-            n_frames = wf.getnframes()
-            sr = wf.getframerate()
-            raw = wf.readframes(n_frames)
-
-        samples = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
         duration_sec = round(len(samples) / max(sr, 1), 2)
 
         if len(samples) < sr * 0.4:
@@ -245,6 +266,11 @@ def apply_dsp_to_mp3(
     filters.append("acompressor=threshold=-18dB:ratio=2.5:attack=15:release=120")
 
     ffmpeg_bin = find_ffmpeg()
+    if not ffmpeg_bin:
+        # Cleanly bypass FFmpeg DSP on systems where ffmpeg is not installed
+        shutil.copyfile(input_mp3, output_mp3)
+        return
+
     cmd = [
         ffmpeg_bin,
         "-y",
@@ -258,7 +284,9 @@ def apply_dsp_to_mp3(
         "192k",
         str(output_mp3),
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=45)
-    if proc.returncode != 0 or not output_mp3.exists():
-        # Fallback cleanly to raw synthesis if filter fails
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=45)
+        if proc.returncode != 0 or not output_mp3.exists():
+            shutil.copyfile(input_mp3, output_mp3)
+    except OSError:
         shutil.copyfile(input_mp3, output_mp3)
