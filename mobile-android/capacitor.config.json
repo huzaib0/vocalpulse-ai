@@ -1,0 +1,12 @@
+{
+  "appId": "com.voxcraft.voicestudio",
+  "appName": "VoxCraft AI",
+  "webDir": "../frontend/dist",
+  "server": {
+    "androidScheme": "http",
+    "cleartext": true
+  },
+  "android": {
+    "allowMixedContent": true
+  }
+}

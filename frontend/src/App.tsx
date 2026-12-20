@@ -1,0 +1,1591 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AudioLines,
+  Check,
+  Copy,
+  CopyCheck,
+  Download,
+  History,
+  Laptop,
+  Library,
+  Loader2,
+  MessageSquareText,
+  Mic,
+  Pause,
+  Play,
+  Plus,
+  Smartphone,
+  Sparkles,
+  Square,
+  Trash2,
+  Upload,
+  Volume2,
+  Wand2,
+  X,
+  Zap,
+} from 'lucide-react';
+
+interface VoiceInfo {
+  id: string;
+  name: string;
+  tagline: string;
+  locale: string;
+  gender: string;
+  featured: boolean;
+  kind?: 'neural' | 'cloned' | 'designed' | 'hindi-studio';
+}
+
+interface CustomVoice {
+  id: string;
+  kind: 'cloned' | 'designed';
+  name: string;
+  tagline: string;
+  gender: string;
+  accent: string;
+  pitch: number;
+  formantShift: number;
+  bassDb: number;
+  trebleDb: number;
+  analysis?: {
+    durationSec: number;
+    f0Hz: number;
+    centroidHz: number;
+    inferredGender: string;
+  };
+  createdAt: string;
+}
+
+interface HistoryEntry {
+  id: string;
+  filename: string;
+  audioUrl: string;
+  text: string;
+  voice: string;
+  voiceLabel: string;
+  rate: number;
+  pitch: number;
+  volume: number;
+  mode: 'speech' | 'dialogue' | 'stream';
+  createdAt: string;
+  sizeBytes: number;
+}
+
+interface DialogueLine {
+  id: string;
+  speaker: string;
+  voice: string;
+  text: string;
+  rate: number;
+  pitch: number;
+}
+
+interface NetworkInfo {
+  localUrl: string;
+  mobileUrl: string;
+  lanIp: string;
+  adapters?: { adapter: string; ip: string }[];
+  outputsDir: string;
+  projectDir: string;
+}
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+}
+
+const SERVER_URL_KEY = 'voxcraft_server_url';
+
+function getInitialServerUrl(): string {
+  try {
+    const saved = localStorage.getItem(SERVER_URL_KEY);
+    if (saved !== null) return saved;
+  } catch {
+    // ignore
+  }
+  if (typeof window !== 'undefined' && (window.location.protocol === 'capacitor:' || (window.location.hostname === 'localhost' && window.location.port === ''))) {
+    return 'http://10.189.62.166:8010';
+  }
+  return '';
+}
+
+const SCRIPT_PRESETS = [
+  {
+    label: 'YouTube Narrator',
+    voice: 'en-US-AndrewMultilingualNeural',
+    text: 'Welcome back to the channel! Today, we are exploring something truly extraordinary that sounds just like a real human voice.',
+  },
+  {
+    label: 'Hindi Storyteller',
+    voice: 'hi-IN-MadhurNeural',
+    text: 'नमस्ते दोस्तों! आज की कहानी बहुत ही खास है। ध्यान से सुनिए, क्योंकि हर मोड़ पर एक नया राज़ छुपा है।',
+  },
+  {
+    label: 'Hindi Female Promo',
+    voice: 'preset_hi_ananya',
+    text: 'नमस्कार! अब आप कुछ ही सेकंड में बिल्कुल असली इंसान जैसी हिंदी और इंग्लिश आवाज़ बना सकते हैं।',
+  },
+  {
+    label: 'Hindi Deep Doc',
+    voice: 'preset_hi_kabir',
+    text: 'हिमालय की इन शांत वादियों में हर सुबह एक नई कहानी लेकर आती है, जो सदियों से चली आ रही है।',
+  },
+  {
+    label: 'Urdu Poetry',
+    voice: 'ur-IN-GulNeural',
+    text: 'السلام علیکم! آج ہم ایک خوبصورت کہانی اور شاعری سنیں گے جو دل کو چھو لے گی۔',
+  },
+];
+
+const TONE_PRESETS = [
+  { label: 'Natural', rate: 0, pitch: 0 },
+  { label: 'Warm & Calm', rate: -8, pitch: -4 },
+  { label: 'Energetic Promo', rate: 12, pitch: 6 },
+  { label: 'Deep Documentary', rate: -10, pitch: -10 },
+  { label: 'Fast Shorts', rate: 18, pitch: 2 },
+];
+
+const DESIGN_PROMPTS = [
+  'Deep, warm cinematic Hindi male narrator with calm storytelling cadence',
+  'Bright, energetic young Indian female commercial host for reels and promos',
+  'Mature authoritative male documentary speaker with rich bass presence',
+  'Warm, gentle Hindi female storyteller with soft soothing tone',
+];
+
+const ACCENT_OPTIONS = [
+  'Hindi',
+  'Indian English',
+  'American',
+  'British',
+  'Urdu',
+  'Australian',
+];
+
+export function App() {
+  const [tab, setTab] = useState<'speech' | 'cloning' | 'design' | 'dialogue' | 'voices' | 'history'>('speech');
+  const [voices, setVoices] = useState<VoiceInfo[]>([]);
+  const [customVoices, setCustomVoices] = useState<CustomVoice[]>([]);
+  const [history, setHistory] = useState<HistoryEntry[]>([]);
+  const [loadingVoices, setLoadingVoices] = useState(true);
+
+  // Speech Studio state
+  const [text, setText] = useState(SCRIPT_PRESETS[0].text);
+  const [selectedVoice, setSelectedVoice] = useState('en-US-AndrewMultilingualNeural');
+  const [rate, setRate] = useState(0);
+  const [pitch, setPitch] = useState(0);
+  const [volume, setVolume] = useState(0);
+  const [fastStream, setFastStream] = useState(true);
+  const [latencyLabel, setLatencyLabel] = useState<string | null>(null);
+  const [generating, setGenerating] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  // App Download / Install Modal state
+  const [showGetApp, setShowGetApp] = useState(false);
+  const [serverUrl, setServerUrl] = useState<string>(getInitialServerUrl);
+  const [networkInfo, setNetworkInfo] = useState<NetworkInfo | null>(null);
+  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [copiedUrl, setCopiedUrl] = useState(false);
+
+  // Voice Cloning state
+  const [cloneName, setCloneName] = useState('My Custom Voice');
+  const [cloneAccent, setCloneAccent] = useState('Hindi');
+  const [cloneGender, setCloneGender] = useState('Auto');
+  const [cloneNotes, setCloneNotes] = useState('');
+  const [cloneFile, setCloneFile] = useState<File | null>(null);
+  const [recording, setRecording] = useState(false);
+  const [recordSeconds, setRecordSeconds] = useState(0);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recordedChunksRef = useRef<Blob[]>([]);
+
+  // Voice Designing state
+  const [designName, setDesignName] = useState('Hindi Cinema Narrator');
+  const [designPrompt, setDesignPrompt] = useState(DESIGN_PROMPTS[0]);
+  const [designGender, setDesignGender] = useState('Male');
+  const [designAge, setDesignAge] = useState('Adult');
+  const [designAccent, setDesignAccent] = useState('Hindi');
+  const [designPitch, setDesignPitch] = useState(-4);
+  const [designDepth, setDesignDepth] = useState(-4);
+  const [designSpeed, setDesignSpeed] = useState(-5);
+  const [designWarmth, setDesignWarmth] = useState(3);
+  const [designCrispness, setDesignCrispness] = useState(2);
+  const [designReverb, setDesignReverb] = useState(false);
+  const [designSampleText, setDesignSampleText] = useState(
+    'नमस्ते दोस्तों! आज हम एक बेहद खास कहानी की शुरुआत करने जा रहे हैं।'
+  );
+
+  // Voice Library filter state
+  const [voiceSearch, setVoiceSearch] = useState('');
+  const [localeFilter, setLocaleFilter] = useState('all');
+
+  // Dialogue Studio state
+  const [dialogueLines, setDialogueLines] = useState<DialogueLine[]>([
+    {
+      id: 'l1',
+      speaker: 'Aarav (Host)',
+      voice: 'preset_hi_aarav',
+      text: 'नमस्ते अनन्या! आज के पॉडकास्ट में आपका स्वागत है।',
+      rate: 0,
+      pitch: 0,
+    },
+    {
+      id: 'l2',
+      speaker: 'Ananya (Guest)',
+      voice: 'preset_hi_ananya',
+      text: 'धन्यवाद आरव! आज हम एआई और आवाज़ की दुनिया पर बात करेंगे।',
+      rate: 2,
+      pitch: 0,
+    },
+  ]);
+
+  // Audio player state
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [activeTrack, setActiveTrack] = useState<HistoryEntry | null>(null);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+
+  const apiUrl = (path: string) => {
+    const base = serverUrl.trim().replace(/\/+$/, '');
+    return base ? `${base}${path}` : path;
+  };
+
+  const resolveAudioUrl = (audioUrl: string) =>
+    audioUrl.startsWith('http') ? audioUrl : apiUrl(audioUrl);
+
+  const refreshData = async () => {
+    const [vData, hData] = await Promise.all([
+      fetch(apiUrl('/api/voices')).then((r) => r.json()),
+      fetch(apiUrl('/api/history')).then((r) => r.json()),
+    ]);
+    if (vData.voices) setVoices(vData.voices);
+    if (vData.customVoices) setCustomVoices(vData.customVoices);
+    if (hData.items) {
+      setHistory(hData.items);
+      if (!activeTrack && hData.items.length > 0) setActiveTrack(hData.items[0]);
+    }
+  };
+
+  useEffect(() => {
+    refreshData()
+      .catch(() =>
+        setError(
+          `Could not connect to Voice Studio backend (${serverUrl || 'http://127.0.0.1:8010'}). Check Get App → Server URL.`
+        )
+      )
+      .finally(() => setLoadingVoices(false));
+
+    fetch(apiUrl('/api/network-info'))
+      .then((r) => r.json())
+      .then((info) => setNetworkInfo(info))
+      .catch(() => {});
+
+    const onInstallPrompt = (e: Event) => {
+      e.preventDefault();
+      setInstallPrompt(e as BeforeInstallPromptEvent);
+    };
+    window.addEventListener('beforeinstallprompt', onInstallPrompt);
+    return () => window.removeEventListener('beforeinstallprompt', onInstallPrompt);
+  }, []);
+
+  useEffect(() => {
+    if (!recording) return;
+    const t = window.setInterval(() => setRecordSeconds((s) => s + 1), 1000);
+    return () => window.clearInterval(t);
+  }, [recording]);
+
+  const currentVoiceObj = useMemo(
+    () => voices.find((v) => v.id === selectedVoice) || voices[0],
+    [voices, selectedVoice]
+  );
+
+  const locales = useMemo(() => {
+    const set = new Set<string>();
+    for (const v of voices) {
+      if (v.kind === 'cloned' || v.kind === 'designed' || v.kind === 'hindi-studio') continue;
+      const prefix = v.locale.split('-').slice(0, 2).join('-');
+      if (prefix) set.add(prefix);
+    }
+    return ['all', 'hindi-all', 'custom', ...Array.from(set).sort()];
+  }, [voices]);
+
+  const filteredVoices = useMemo(() => {
+    const q = voiceSearch.trim().toLowerCase();
+    return voices.filter((v) => {
+      if (localeFilter === 'custom' && v.kind !== 'cloned' && v.kind !== 'designed') return false;
+      if (
+        localeFilter === 'hindi-all' &&
+        !v.locale.startsWith('hi') &&
+        v.kind !== 'hindi-studio' &&
+        !v.tagline.toLowerCase().includes('hindi')
+      ) {
+        return false;
+      }
+      if (
+        localeFilter !== 'all' &&
+        localeFilter !== 'custom' &&
+        localeFilter !== 'hindi-all' &&
+        !v.locale.startsWith(localeFilter)
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        v.name.toLowerCase().includes(q) ||
+        v.tagline.toLowerCase().includes(q) ||
+        v.locale.toLowerCase().includes(q) ||
+        v.id.toLowerCase().includes(q)
+      );
+    });
+  }, [voices, voiceSearch, localeFilter]);
+
+  const playUrl = (entry: HistoryEntry) => {
+    setActiveTrack(entry);
+    const el = audioRef.current;
+    if (!el) return;
+    el.src = resolveAudioUrl(entry.audioUrl);
+    el.play().catch(() => {});
+  };
+
+  const generateBuffered = async (
+    targetText: string,
+    targetVoice: string,
+    targetRate: number,
+    targetPitch: number,
+    targetVolume: number
+  ) => {
+    setGenerating(true);
+    setError(null);
+    try {
+      const res = await fetch(apiUrl('/api/generate'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: targetText,
+          voice: targetVoice,
+          rate: targetRate,
+          pitch: targetPitch,
+          volume: targetVolume,
+        }),
+      });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        throw new Error(errBody.detail || 'Speech generation failed');
+      }
+      const created = await res.json();
+      if (created.latencyMs !== undefined) {
+        setLatencyLabel(
+          created.cached ? `⚡ Cached (${created.latencyMs} ms)` : `⚡ Ready in ${created.latencyMs} ms`
+        );
+      }
+      setHistory((prev) => [created, ...prev.filter((i) => i.id !== created.id)]);
+      playUrl(created);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to generate voice');
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  const handleGenerateSpeech = async () => {
+    if (!text.trim()) return;
+    setError(null);
+    setNotice(null);
+
+    const isDspProfile =
+      currentVoiceObj?.kind === 'cloned' ||
+      currentVoiceObj?.kind === 'designed' ||
+      currentVoiceObj?.kind === 'hindi-studio';
+
+    // Use full buffered DSP synthesis when custom EQ/formant shaping is active or long script
+    if (!fastStream || isDspProfile || text.trim().length > 1800) {
+      await generateBuffered(text, selectedVoice, rate, pitch, volume);
+      return;
+    }
+
+    const trackId = Math.random().toString(16).slice(2, 14);
+    const t0 = performance.now();
+    const params = new URLSearchParams({
+      text: text.trim(),
+      voice: selectedVoice,
+      rate: String(rate),
+      pitch: String(pitch),
+      volume: String(volume),
+      id: trackId,
+    });
+    const streamUrl = apiUrl(`/api/stream?${params.toString()}`);
+    const downloadUrl = apiUrl(`/api/audio/voice_${trackId}.mp3`);
+    const el = audioRef.current;
+
+    if (!el) {
+      await generateBuffered(text, selectedVoice, rate, pitch, volume);
+      return;
+    }
+
+    setGenerating(true);
+    setLatencyLabel('⚡ Streaming...');
+    setActiveTrack({
+      id: trackId,
+      filename: `voice_${trackId}.mp3`,
+      audioUrl: downloadUrl,
+      text: text.trim(),
+      voice: selectedVoice,
+      voiceLabel: currentVoiceObj?.name || selectedVoice,
+      rate,
+      pitch,
+      volume,
+      mode: 'stream',
+      createdAt: 'Just now',
+      sizeBytes: 0,
+    });
+
+    const cleanupListeners = () => {
+      el.removeEventListener('playing', onStart);
+      el.removeEventListener('ended', onDone);
+      el.removeEventListener('error', onStreamError);
+    };
+
+    const onStart = () => {
+      const ms = Math.round(performance.now() - t0);
+      setLatencyLabel(`⚡ Started in ${ms} ms`);
+      setGenerating(false);
+    };
+
+    const onDone = () => {
+      cleanupListeners();
+      refreshData().catch(() => {});
+    };
+
+    const onStreamError = () => {
+      cleanupListeners();
+      // Automatic fallback to reliable buffered synthesis if stream failed
+      generateBuffered(text, selectedVoice, rate, pitch, volume);
+    };
+
+    el.addEventListener('playing', onStart);
+    el.addEventListener('ended', onDone);
+    el.addEventListener('error', onStreamError);
+    el.src = streamUrl;
+    el.play().catch(() => {
+      // Wait briefly for error or retry via buffered if blocked
+    });
+    window.setTimeout(() => {
+      refreshData().catch(() => {});
+    }, 2800);
+  };
+
+  const handlePreviewVoice = async (voice: VoiceInfo) => {
+    setError(null);
+    const isHindi =
+      voice.locale.startsWith('hi') ||
+      voice.kind === 'hindi-studio' ||
+      voice.tagline.toLowerCase().includes('hindi');
+    const isUrdu = voice.locale.startsWith('ur');
+    const sampleText = isHindi
+      ? `नमस्ते, मैं ${voice.name.split(' ')[0]} हूँ। आपकी कहानी और वीडियो के लिए बिल्कुल तैयार हूँ।`
+      : isUrdu
+        ? `السلام علیکم، میں ${voice.name.split(' ')[0]} ہوں۔`
+        : `Hi! I'm ${voice.name}. I sound just like a real human speaker for your videos and projects.`;
+
+    await generateBuffered(sampleText, voice.id, 0, 0, 0);
+  };
+
+  const startMicRecording = async () => {
+    setError(null);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mr = new MediaRecorder(stream);
+      recordedChunksRef.current = [];
+      mr.ondataavailable = (ev) => {
+        if (ev.data.size > 0) recordedChunksRef.current.push(ev.data);
+      };
+      mr.onstop = () => {
+        const blob = new Blob(recordedChunksRef.current, { type: 'audio/webm' });
+        const file = new File([blob], `mic_sample_${Date.now()}.webm`, { type: 'audio/webm' });
+        setCloneFile(file);
+        stream.getTracks().forEach((t) => t.stop());
+      };
+      mediaRecorderRef.current = mr;
+      setRecordSeconds(0);
+      setRecording(true);
+      mr.start();
+    } catch {
+      setError('Microphone permission denied or unavailable. You can upload an MP3/WAV file instead.');
+    }
+  };
+
+  const stopMicRecording = () => {
+    mediaRecorderRef.current?.stop();
+    setRecording(false);
+  };
+
+  const handleCloneSubmit = async () => {
+    if (!cloneFile || !cloneName.trim()) {
+      setError('Please record or upload a voice sample and enter a voice name.');
+      return;
+    }
+    setGenerating(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const fd = new FormData();
+      fd.append('name', cloneName.trim());
+      fd.append('accent', cloneAccent);
+      fd.append('genderOverride', cloneGender);
+      fd.append('notes', cloneNotes);
+      fd.append('sample', cloneFile);
+
+      const res = await fetch(apiUrl('/api/clone-voice'), { method: 'POST', body: fd });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        throw new Error(errBody.detail || 'Voice cloning failed');
+      }
+      const cloned: CustomVoice = await res.json();
+      await refreshData();
+      setSelectedVoice(cloned.id);
+      setCloneFile(null);
+      setNotice(
+        `Cloned "${cloned.name}"! Measured pitch: ${cloned.analysis?.f0Hz} Hz (${cloned.gender}). Selected in Studio.`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to clone voice');
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  const handleDesignVoice = async (saveVoice: boolean) => {
+    if (!designName.trim() || !designPrompt.trim()) {
+      setError('Please enter a voice name and description prompt.');
+      return;
+    }
+    setGenerating(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch(apiUrl('/api/design-voice'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: designName,
+          prompt: designPrompt,
+          gender: designGender,
+          age: designAge,
+          accent: designAccent,
+          pitch: designPitch,
+          depth: designDepth,
+          speed: designSpeed,
+          warmth: designWarmth,
+          crispness: designCrispness,
+          reverb: designReverb,
+          sampleText: designSampleText,
+          saveVoice,
+        }),
+      });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        throw new Error(errBody.detail || 'Voice design failed');
+      }
+      const data = await res.json();
+      playUrl({
+        id: 'preview',
+        filename: data.filename,
+        audioUrl: data.audioUrl,
+        text: designSampleText,
+        voice: 'design',
+        voiceLabel: `${designName} (Designed)`,
+        rate: designSpeed,
+        pitch: designPitch,
+        volume: 0,
+        mode: 'speech',
+        createdAt: 'Just now',
+        sizeBytes: 0,
+      });
+      if (saveVoice && data.savedVoice) {
+        await refreshData();
+        setSelectedVoice(data.savedVoice.id);
+        setNotice(`Saved designed voice "${data.savedVoice.name}"!`);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to design voice');
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  const handleDeleteCustomVoice = async (id: string) => {
+    await fetch(apiUrl(`/api/custom-voices/${id}`), { method: 'DELETE' });
+    await refreshData();
+  };
+
+  const handleGenerateDialogue = async () => {
+    const valid = dialogueLines.filter((l) => l.text.trim().length > 0);
+    if (valid.length === 0) return;
+    setGenerating(true);
+    setError(null);
+    try {
+      const res = await fetch(apiUrl('/api/generate-dialogue'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Dialogue',
+          lines: valid.map((l) => ({
+            speaker: l.speaker,
+            voice: l.voice,
+            text: l.text,
+            rate: l.rate,
+            pitch: l.pitch,
+          })),
+        }),
+      });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        throw new Error(errBody.detail || 'Dialogue generation failed');
+      }
+      const created = await res.json();
+      if (created.latencyMs !== undefined) {
+        setLatencyLabel(`⚡ Dialogue ready (${created.latencyMs} ms)`);
+      }
+      setHistory((prev) => [created, ...prev]);
+      playUrl(created);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to generate dialogue');
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  const handleDeleteHistory = async (id: string) => {
+    await fetch(apiUrl(`/api/history/${id}`), { method: 'DELETE' });
+    setHistory((prev) => prev.filter((item) => item.id !== id));
+  };
+
+  const togglePlay = () => {
+    const el = audioRef.current;
+    if (!el || !activeTrack) return;
+    if (isPlaying) {
+      el.pause();
+    } else {
+      if (!el.src) el.src = resolveAudioUrl(activeTrack.audioUrl);
+      el.play().catch(() => {});
+    }
+  };
+
+  const formatTime = (sec: number) => {
+    if (!Number.isFinite(sec)) return '0:00';
+    const m = Math.floor(sec / 60);
+    const s = Math.floor(sec % 60);
+    return `${m}:${s.toString().padStart(2, '0')}`;
+  };
+
+  const voiceOptionLabel = (v: VoiceInfo) => {
+    const tag =
+      v.kind === 'cloned'
+        ? '★ [Cloned] '
+        : v.kind === 'designed'
+          ? '★ [Designed] '
+          : v.kind === 'hindi-studio'
+            ? '★ [Hindi] '
+            : v.featured
+              ? '★ '
+              : '';
+    return `${tag}${v.name} (${v.locale} • ${v.gender})`;
+  };
+
+  const triggerPwaInstall = async () => {
+    if (!installPrompt) return;
+    await installPrompt.prompt();
+    const res = await installPrompt.userChoice;
+    if (res.outcome === 'accepted') setInstallPrompt(null);
+  };
+
+  const copyMobileUrl = () => {
+    if (!networkInfo?.mobileUrl) return;
+    navigator.clipboard.writeText(networkInfo.mobileUrl).then(() => {
+      setCopiedUrl(true);
+      setTimeout(() => setCopiedUrl(false), 2000);
+    });
+  };
+
+  return (
+    <div className="vs-shell">
+      <audio
+        ref={audioRef}
+        onPlay={() => setIsPlaying(true)}
+        onPause={() => setIsPlaying(false)}
+        onEnded={() => setIsPlaying(false)}
+        onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+        onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
+      />
+
+      {/* Mobile Header */}
+      <header className="vs-mobile-header">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+          <div className="vs-logo-mark" style={{ width: 28, height: 28 }}>
+            <AudioLines size={15} />
+          </div>
+          <strong style={{ fontSize: 14 }}>VoxCraft AI</strong>
+        </div>
+        <button className="vs-btn" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => setShowGetApp(true)}>
+          <Download size={13} /> Get App
+        </button>
+      </header>
+
+      {/* Desktop Sidebar */}
+      <aside className="vs-sidebar">
+        <div className="vs-logo">
+          <div className="vs-logo-mark">
+            <AudioLines size={18} />
+          </div>
+          <div>
+            <div style={{ fontWeight: 800, fontSize: 15 }}>VoxCraft AI</div>
+            <div style={{ fontSize: 11, color: '#a1a1aa' }}>Mobile & Laptop Studio</div>
+          </div>
+        </div>
+
+        <button className={`vs-nav-btn ${tab === 'speech' ? 'active' : ''}`} onClick={() => setTab('speech')}>
+          <Mic size={16} />
+          <span>Speech Synthesis</span>
+        </button>
+
+        <button className={`vs-nav-btn ${tab === 'cloning' ? 'active' : ''}`} onClick={() => setTab('cloning')}>
+          <CopyCheck size={16} />
+          <span>Voice Cloning</span>
+        </button>
+
+        <button className={`vs-nav-btn ${tab === 'design' ? 'active' : ''}`} onClick={() => setTab('design')}>
+          <Wand2 size={16} />
+          <span>Voice Design</span>
+        </button>
+
+        <button className={`vs-nav-btn ${tab === 'dialogue' ? 'active' : ''}`} onClick={() => setTab('dialogue')}>
+          <MessageSquareText size={16} />
+          <span>Dialogue Studio</span>
+        </button>
+
+        <button className={`vs-nav-btn ${tab === 'voices' ? 'active' : ''}`} onClick={() => setTab('voices')}>
+          <Library size={16} />
+          <span>Voices ({voices.length})</span>
+        </button>
+
+        <button className={`vs-nav-btn ${tab === 'history' ? 'active' : ''}`} onClick={() => setTab('history')}>
+          <History size={16} />
+          <span>History ({history.length})</span>
+        </button>
+
+        <div style={{ marginTop: 'auto', display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <button className="vs-btn vs-btn-primary" style={{ width: '100%' }} onClick={() => setShowGetApp(true)}>
+            <Download size={15} />
+            <span>Install / Download</span>
+          </button>
+          <div style={{ fontSize: 11, color: '#71717a', padding: '4px 6px', lineHeight: 1.45 }}>
+            <div>Hindi & Multilingual Ready</div>
+            <div>Custom Voices: {customVoices.length}</div>
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Workspace */}
+      <main className="vs-main">
+        {error && (
+          <div
+            style={{
+              padding: '10px 14px',
+              borderRadius: 10,
+              background: 'rgba(239, 68, 68, 0.14)',
+              border: '1px solid rgba(239, 68, 68, 0.4)',
+              color: '#fca5a5',
+              fontSize: 13,
+            }}
+          >
+            {error}
+          </div>
+        )}
+
+        {notice && (
+          <div
+            style={{
+              padding: '10px 14px',
+              borderRadius: 10,
+              background: 'rgba(16, 185, 129, 0.14)',
+              border: '1px solid rgba(16, 185, 129, 0.4)',
+              color: '#6ee7b7',
+              fontSize: 13,
+            }}
+          >
+            {notice}
+          </div>
+        )}
+
+        {tab === 'speech' && (
+          <>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+              <div>
+                <h1 style={{ margin: 0, fontSize: 21, fontWeight: 800 }}>Text to Speech</h1>
+                <div style={{ fontSize: 12.5, color: '#a1a1aa', marginTop: 2 }}>
+                  Natural human speech in Hindi, English, Urdu & 70+ languages
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {SCRIPT_PRESETS.map((p) => (
+                  <button
+                    key={p.label}
+                    className="vs-chip"
+                    onClick={() => {
+                      setText(p.text);
+                      if (voices.some((v) => v.id === p.voice)) {
+                        setSelectedVoice(p.voice);
+                      }
+                    }}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="vs-studio-grid">
+              <div className="vs-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                <textarea
+                  className="vs-textarea"
+                  value={text}
+                  onChange={(e) => setText(e.target.value)}
+                  placeholder="Type English, हिंदी, or اردو script..."
+                />
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    flexWrap: 'wrap',
+                    gap: 10,
+                    paddingTop: 12,
+                    borderTop: '1px solid #27272a',
+                  }}
+                >
+                  <span style={{ fontSize: 12, color: '#a1a1aa' }}>{text.length} / 8000 chars</span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="vs-chip"
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 5,
+                        borderColor: fastStream ? '#38bdf8' : undefined,
+                        color: fastStream ? '#38bdf8' : undefined,
+                      }}
+                      onClick={() => setFastStream((f) => !f)}
+                      title="Stream audio chunks immediately"
+                    >
+                      <Zap size={12} />
+                      {fastStream ? 'Turbo Stream ON' : 'Turbo Stream OFF'}
+                    </button>
+                    <button
+                      className="vs-btn vs-btn-primary"
+                      style={{ padding: '10px 20px', fontSize: 13.5 }}
+                      disabled={generating || !text.trim()}
+                      onClick={handleGenerateSpeech}
+                    >
+                      {generating ? <Loader2 size={15} /> : <Sparkles size={15} />}
+                      {generating ? 'Generating...' : 'Generate Speech'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="vs-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                <div>
+                  <div style={{ fontSize: 12, fontWeight: 700, color: '#a1a1aa', marginBottom: 6 }}>
+                    VOICE ACTOR (HINDI / NEURAL / CLONED)
+                  </div>
+                  <select
+                    className="vs-select"
+                    value={selectedVoice}
+                    onChange={(e) => setSelectedVoice(e.target.value)}
+                    disabled={loadingVoices}
+                  >
+                    {voices.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {voiceOptionLabel(v)}
+                      </option>
+                    ))}
+                  </select>
+                  {currentVoiceObj && (
+                    <div style={{ fontSize: 12, color: '#38bdf8', marginTop: 6, lineHeight: 1.4 }}>
+                      {currentVoiceObj.tagline}
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <div style={{ fontSize: 12, fontWeight: 700, color: '#a1a1aa', marginBottom: 8 }}>
+                    DELIVERY STYLE
+                  </div>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    {TONE_PRESETS.map((tp) => (
+                      <button
+                        key={tp.label}
+                        className="vs-chip"
+                        onClick={() => {
+                          setRate(tp.rate);
+                          setPitch(tp.pitch);
+                        }}
+                      >
+                        {tp.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="vs-slider-row">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5 }}>
+                    <span>Speaking Speed</span>
+                    <span style={{ color: '#38bdf8', fontWeight: 700 }}>{rate >= 0 ? `+${rate}%` : `${rate}%`}</span>
+                  </div>
+                  <input type="range" min={-40} max={60} value={rate} onChange={(e) => setRate(Number(e.target.value))} />
+                </div>
+
+                <div className="vs-slider-row">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5 }}>
+                    <span>Voice Pitch</span>
+                    <span style={{ color: '#38bdf8', fontWeight: 700 }}>{pitch >= 0 ? `+${pitch}Hz` : `${pitch}Hz`}</span>
+                  </div>
+                  <input type="range" min={-25} max={25} value={pitch} onChange={(e) => setPitch(Number(e.target.value))} />
+                </div>
+
+                <div className="vs-slider-row">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5 }}>
+                    <span>Loudness Boost</span>
+                    <span style={{ color: '#38bdf8', fontWeight: 700 }}>{volume >= 0 ? `+${volume}%` : `${volume}%`}</span>
+                  </div>
+                  <input type="range" min={-30} max={40} value={volume} onChange={(e) => setVolume(Number(e.target.value))} />
+                </div>
+
+                {currentVoiceObj && (
+                  <button
+                    className="vs-btn"
+                    style={{ marginTop: 'auto' }}
+                    disabled={generating}
+                    onClick={() => handlePreviewVoice(currentVoiceObj)}
+                  >
+                    <Volume2 size={15} />
+                    Preview {currentVoiceObj.name}
+                  </button>
+                )}
+              </div>
+            </div>
+          </>
+        )}
+
+        {tab === 'cloning' && (
+          <>
+            <div>
+              <h1 style={{ margin: 0, fontSize: 21, fontWeight: 800 }}>Instant Voice Cloning</h1>
+              <div style={{ fontSize: 12.5, color: '#a1a1aa', marginTop: 2 }}>
+                Record from your phone/laptop mic or upload audio to clone pitch, depth, and warmth into a custom voice profile
+              </div>
+            </div>
+
+            <div className="vs-studio-grid">
+              <div className="vs-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                  <div>
+                    <div style={{ fontSize: 12, fontWeight: 700, color: '#a1a1aa', marginBottom: 6 }}>VOICE NAME</div>
+                    <input className="vs-input" value={cloneName} onChange={(e) => setCloneName(e.target.value)} />
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 12, fontWeight: 700, color: '#a1a1aa', marginBottom: 6 }}>LANGUAGE / ACCENT</div>
+                    <select className="vs-select" value={cloneAccent} onChange={(e) => setCloneAccent(e.target.value)}>
+                      {ACCENT_OPTIONS.map((a) => (
+                        <option key={a} value={a}>{a}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                  <div>
+                    <div style={{ fontSize: 12, fontWeight: 700, color: '#a1a1aa', marginBottom: 6 }}>VOCAL REGISTER</div>
+                    <select className="vs-select" value={cloneGender} onChange={(e) => setCloneGender(e.target.value)}>
+                      <option value="Auto">Auto-Detect from Audio</option>
+                      <option value="Male">Male</option>
+                      <option value="Female">Female</option>
+                    </select>
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 12, fontWeight: 700, color: '#a1a1aa', marginBottom: 6 }}>STYLE NOTES</div>
+                    <input className="vs-input" value={cloneNotes} onChange={(e) => setCloneNotes(e.target.value)} placeholder="e.g. warm narrator" />
+                  </div>
+                </div>
+
+                <div style={{ border: '1px dashed #3f3f46', borderRadius: 14, padding: 16, background: '#0c0c0f', display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  <div style={{ fontWeight: 700, fontSize: 13.5 }}>1. Record or Upload Clean Voice Sample</div>
+                  <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+                    {!recording ? (
+                      <button className="vs-btn" onClick={startMicRecording}>
+                        <Mic size={15} color="#f87171" /> Record Mic
+                      </button>
+                    ) : (
+                      <button className="vs-btn" style={{ borderColor: '#ef4444', color: '#fca5a5' }} onClick={stopMicRecording}>
+                        <Square size={14} /> Stop ({recordSeconds}s)
+                      </button>
+                    )}
+
+                    <label className="vs-btn" style={{ cursor: 'pointer' }}>
+                      <Upload size={15} color="#38bdf8" /> Upload Audio
+                      <input type="file" accept="audio/*" style={{ display: 'none' }} onChange={(e) => setCloneFile(e.target.files?.[0] || null)} />
+                    </label>
+
+                    {cloneFile && (
+                      <span style={{ fontSize: 12, color: '#34d399', fontWeight: 600 }}>
+                        {cloneFile.name} ({Math.round(cloneFile.size / 1024)} KB)
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <button className="vs-btn vs-btn-primary" style={{ padding: '12px 18px', fontSize: 14 }} disabled={generating || !cloneFile} onClick={handleCloneSubmit}>
+                  {generating ? <Loader2 size={16} /> : <CopyCheck size={16} />}
+                  {generating ? 'Analyzing Voice...' : 'Clone & Save Voice'}
+                </button>
+              </div>
+
+              <div className="vs-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                <div style={{ fontSize: 13, fontWeight: 800 }}>My Cloned & Designed Voices</div>
+                {customVoices.length === 0 ? (
+                  <div style={{ fontSize: 12.5, color: '#71717a' }}>No custom voices saved yet.</div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8, overflowY: 'auto', maxHeight: 340 }}>
+                    {customVoices.map((cv) => (
+                      <div key={cv.id} className="vs-card" style={{ padding: 12, background: '#18181b' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <strong style={{ fontSize: 13.5 }}>{cv.name}</strong>
+                          <span className="vs-chip">{cv.kind}</span>
+                        </div>
+                        <div style={{ fontSize: 11.5, color: '#a1a1aa', margin: '4px 0 8px' }}>{cv.tagline}</div>
+                        <div style={{ display: 'flex', gap: 6 }}>
+                          <button
+                            className="vs-btn vs-btn-primary"
+                            style={{ flex: 1, padding: '6px 10px', fontSize: 12 }}
+                            onClick={() => {
+                              setSelectedVoice(cv.id);
+                              setTab('speech');
+                            }}
+                          >
+                            Use in Studio
+                          </button>
+                          <button className="vs-btn" style={{ padding: '6px 9px', color: '#f87171' }} onClick={() => handleDeleteCustomVoice(cv.id)}>
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </>
+        )}
+
+        {tab === 'design' && (
+          <>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+              <div>
+                <h1 style={{ margin: 0, fontSize: 21, fontWeight: 800 }}>AI Voice Designer</h1>
+                <div style={{ fontSize: 12.5, color: '#a1a1aa', marginTop: 2 }}>
+                  Design custom Hindi or English voices from a prompt + vocal sculpting sliders
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {DESIGN_PROMPTS.map((dp, i) => (
+                  <button key={i} className="vs-chip" onClick={() => setDesignPrompt(dp)}>
+                    Prompt {i + 1}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="vs-studio-grid">
+              <div className="vs-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                <div>
+                  <div style={{ fontSize: 12, fontWeight: 700, color: '#a1a1aa', marginBottom: 6 }}>CUSTOM VOICE NAME</div>
+                  <input className="vs-input" value={designName} onChange={(e) => setDesignName(e.target.value)} />
+                </div>
+
+                <div>
+                  <div style={{ fontSize: 12, fontWeight: 700, color: '#a1a1aa', marginBottom: 6 }}>VOICE DESCRIPTION PROMPT</div>
+                  <textarea className="vs-input" rows={3} value={designPrompt} onChange={(e) => setDesignPrompt(e.target.value)} />
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10 }}>
+                  <div>
+                    <div style={{ fontSize: 11.5, color: '#a1a1aa', marginBottom: 5 }}>GENDER</div>
+                    <select className="vs-select" value={designGender} onChange={(e) => setDesignGender(e.target.value)}>
+                      <option value="Male">Male</option>
+                      <option value="Female">Female</option>
+                    </select>
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 11.5, color: '#a1a1aa', marginBottom: 5 }}>AGE</div>
+                    <select className="vs-select" value={designAge} onChange={(e) => setDesignAge(e.target.value)}>
+                      <option value="Young">Young</option>
+                      <option value="Adult">Adult</option>
+                      <option value="Mature">Mature</option>
+                    </select>
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 11.5, color: '#a1a1aa', marginBottom: 5 }}>LANGUAGE</div>
+                    <select className="vs-select" value={designAccent} onChange={(e) => setDesignAccent(e.target.value)}>
+                      {ACCENT_OPTIONS.map((a) => (
+                        <option key={a} value={a}>{a}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <div style={{ fontSize: 12, fontWeight: 700, color: '#a1a1aa', marginBottom: 6 }}>PREVIEW LINE</div>
+                  <textarea className="vs-input" rows={2} value={designSampleText} onChange={(e) => setDesignSampleText(e.target.value)} />
+                </div>
+
+                <div style={{ display: 'flex', gap: 10 }}>
+                  <button className="vs-btn" style={{ flex: 1, padding: '11px 14px' }} disabled={generating} onClick={() => handleDesignVoice(false)}>
+                    <Play size={15} /> Preview
+                  </button>
+                  <button className="vs-btn vs-btn-primary" style={{ flex: 1, padding: '11px 14px' }} disabled={generating} onClick={() => handleDesignVoice(true)}>
+                    {generating ? <Loader2 size={15} /> : <Wand2 size={15} />} Save Voice
+                  </button>
+                </div>
+              </div>
+
+              <div className="vs-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                <div style={{ fontSize: 13, fontWeight: 800 }}>Vocal Tract & Studio Sculpting</div>
+
+                <div className="vs-slider-row">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5 }}>
+                    <span>Pitch Shift</span>
+                    <span style={{ color: '#38bdf8', fontWeight: 700 }}>{designPitch}Hz</span>
+                  </div>
+                  <input type="range" min={-20} max={20} value={designPitch} onChange={(e) => setDesignPitch(Number(e.target.value))} />
+                </div>
+
+                <div className="vs-slider-row">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5 }}>
+                    <span>Formant Depth</span>
+                    <span style={{ color: '#38bdf8', fontWeight: 700 }}>{designDepth}%</span>
+                  </div>
+                  <input type="range" min={-12} max={12} value={designDepth} onChange={(e) => setDesignDepth(Number(e.target.value))} />
+                </div>
+
+                <div className="vs-slider-row">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5 }}>
+                    <span>Speaking Pace</span>
+                    <span style={{ color: '#38bdf8', fontWeight: 700 }}>{designSpeed}%</span>
+                  </div>
+                  <input type="range" min={-35} max={45} value={designSpeed} onChange={(e) => setDesignSpeed(Number(e.target.value))} />
+                </div>
+
+                <div className="vs-slider-row">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5 }}>
+                    <span>Bass Warmth</span>
+                    <span style={{ color: '#38bdf8', fontWeight: 700 }}>{designWarmth}</span>
+                  </div>
+                  <input type="range" min={-6} max={8} value={designWarmth} onChange={(e) => setDesignWarmth(Number(e.target.value))} />
+                </div>
+
+                <div className="vs-slider-row">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5 }}>
+                    <span>Presence / Crispness</span>
+                    <span style={{ color: '#38bdf8', fontWeight: 700 }}>{designCrispness}</span>
+                  </div>
+                  <input type="range" min={-6} max={8} value={designCrispness} onChange={(e) => setDesignCrispness(Number(e.target.value))} />
+                </div>
+
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, cursor: 'pointer' }}>
+                  <input type="checkbox" checked={designReverb} onChange={(e) => setDesignReverb(e.target.checked)} />
+                  <span>Subtle Cinema Room Reverb</span>
+                </label>
+              </div>
+            </div>
+          </>
+        )}
+
+        {tab === 'dialogue' && (
+          <>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+              <div>
+                <h1 style={{ margin: 0, fontSize: 21, fontWeight: 800 }}>Multi-Speaker Dialogue</h1>
+                <div style={{ fontSize: 12.5, color: '#a1a1aa', marginTop: 2 }}>
+                  Mix Hindi, English, Cloned & Designed voices in one MP3
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button
+                  className="vs-btn"
+                  onClick={() =>
+                    setDialogueLines((prev) => [
+                      ...prev,
+                      {
+                        id: String(Date.now()),
+                        speaker: `Speaker ${prev.length + 1}`,
+                        voice: voices[prev.length % Math.max(voices.length, 1)]?.id || 'hi-IN-SwaraNeural',
+                        text: '',
+                        rate: 0,
+                        pitch: 0,
+                      },
+                    ])
+                  }
+                >
+                  <Plus size={15} /> Add Line
+                </button>
+                <button className="vs-btn vs-btn-primary" disabled={generating} onClick={handleGenerateDialogue}>
+                  {generating ? <Loader2 size={15} /> : <Sparkles size={15} />}
+                  Generate MP3
+                </button>
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              {dialogueLines.map((line, idx) => (
+                <div key={line.id} className="vs-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+                    <input
+                      className="vs-input"
+                      style={{ width: 160 }}
+                      value={line.speaker}
+                      onChange={(e) =>
+                        setDialogueLines((prev) => prev.map((l, i) => (i === idx ? { ...l, speaker: e.target.value } : l)))
+                      }
+                    />
+                    <select
+                      className="vs-select"
+                      style={{ flex: 1, minWidth: 200 }}
+                      value={line.voice}
+                      onChange={(e) =>
+                        setDialogueLines((prev) => prev.map((l, i) => (i === idx ? { ...l, voice: e.target.value } : l)))
+                      }
+                    >
+                      {voices.map((v) => (
+                        <option key={v.id} value={v.id}>{voiceOptionLabel(v)}</option>
+                      ))}
+                    </select>
+                    {dialogueLines.length > 1 && (
+                      <button className="vs-btn" style={{ color: '#f87171' }} onClick={() => setDialogueLines((prev) => prev.filter((_, i) => i !== idx))}>
+                        <Trash2 size={14} />
+                      </button>
+                    )}
+                  </div>
+                  <textarea
+                    className="vs-input"
+                    rows={2}
+                    value={line.text}
+                    placeholder="Enter dialogue line..."
+                    onChange={(e) =>
+                      setDialogueLines((prev) => prev.map((l, i) => (i === idx ? { ...l, text: e.target.value } : l)))
+                    }
+                  />
+                </div>
+              ))}
+            </div>
+          </>
+        )}
+
+        {tab === 'voices' && (
+          <>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+              <div>
+                <h1 style={{ margin: 0, fontSize: 21, fontWeight: 800 }}>Voice Library</h1>
+                <div style={{ fontSize: 12.5, color: '#a1a1aa', marginTop: 2 }}>
+                  Includes 10+ studio Hindi voices, Indian English, Urdu & 300+ global voices
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <input
+                  className="vs-input"
+                  style={{ width: 190 }}
+                  placeholder="Search Hindi, Kabir, Swara..."
+                  value={voiceSearch}
+                  onChange={(e) => setVoiceSearch(e.target.value)}
+                />
+                <select className="vs-select" style={{ width: 175 }} value={localeFilter} onChange={(e) => setLocaleFilter(e.target.value)}>
+                  {locales.map((loc) => (
+                    <option key={loc} value={loc}>
+                      {loc === 'all'
+                        ? 'All Languages'
+                        : loc === 'hindi-all'
+                          ? '★ All Hindi & Hinglish'
+                          : loc === 'custom'
+                            ? '★ My Cloned & Designed'
+                            : loc}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="vs-voice-grid">
+              {filteredVoices.slice(0, 80).map((v) => (
+                <div key={v.id} className="vs-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                    <div style={{ fontWeight: 800, fontSize: 14.5 }}>
+                      {v.featured ? '★ ' : ''}
+                      {v.name}
+                    </div>
+                    <span className="vs-chip">
+                      {v.kind === 'cloned'
+                        ? 'Cloned'
+                        : v.kind === 'designed'
+                          ? 'Designed'
+                          : v.kind === 'hindi-studio'
+                            ? 'Hindi'
+                            : v.locale}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 12, color: '#a1a1aa', flex: 1 }}>{v.tagline}</div>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <button className="vs-btn" style={{ flex: 1 }} disabled={generating} onClick={() => handlePreviewVoice(v)}>
+                      <Play size={13} /> Sample
+                    </button>
+                    <button
+                      className="vs-btn vs-btn-primary"
+                      style={{ flex: 1 }}
+                      onClick={() => {
+                        setSelectedVoice(v.id);
+                        setTab('speech');
+                      }}
+                    >
+                      Use Voice
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </>
+        )}
+
+        {tab === 'history' && (
+          <>
+            <div>
+              <h1 style={{ margin: 0, fontSize: 21, fontWeight: 800 }}>Generated Voice History</h1>
+              <div style={{ fontSize: 12.5, color: '#a1a1aa', marginTop: 2 }}>
+                Click MP3 to download to your phone or laptop ({networkInfo?.outputsDir || 'voice-studio/outputs/'})
+              </div>
+            </div>
+
+            {history.length === 0 ? (
+              <div className="vs-card" style={{ color: '#a1a1aa', textAlign: 'center', padding: 36 }}>
+                No voiceovers generated yet.
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                {history.map((item) => (
+                  <div key={item.id} className="vs-card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 4, flexWrap: 'wrap' }}>
+                        <strong style={{ fontSize: 14 }}>{item.voiceLabel}</strong>
+                        <span className="vs-chip">{item.mode}</span>
+                        <span style={{ fontSize: 11, color: '#71717a' }}>{item.createdAt}</span>
+                      </div>
+                      <div style={{ fontSize: 13, color: '#d4d4d8', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        {item.text}
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', gap: 8, flexShrink: 0 }}>
+                      <button className="vs-btn" onClick={() => playUrl(item)}>
+                        <Play size={14} /> Play
+                      </button>
+                      <a className="vs-btn" href={resolveAudioUrl(item.audioUrl)} download={item.filename} style={{ textDecoration: 'none' }}>
+                        <Download size={14} /> MP3
+                      </a>
+                      <button className="vs-btn" style={{ color: '#f87171' }} onClick={() => handleDeleteHistory(item.id)}>
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </>
+        )}
+      </main>
+
+      {/* Bottom Audio Player */}
+      <footer className="vs-player">
+        <button
+          className="vs-btn vs-btn-primary"
+          style={{ width: 40, height: 40, borderRadius: 999, padding: 0, flexShrink: 0 }}
+          disabled={!activeTrack}
+          onClick={togglePlay}
+          aria-label={isPlaying ? 'Pause' : 'Play'}
+        >
+          {isPlaying ? <Pause size={16} /> : <Play size={16} />}
+        </button>
+
+        <div style={{ minWidth: 110, flex: 1, overflow: 'hidden' }}>
+          <div style={{ fontWeight: 700, fontSize: 12.5, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span>{activeTrack ? activeTrack.voiceLabel : 'No audio selected'}</span>
+            {latencyLabel && <span style={{ fontSize: 10.5, color: '#38bdf8' }}>{latencyLabel}</span>}
+          </div>
+          <div style={{ fontSize: 11, color: '#a1a1aa', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+            {activeTrack ? activeTrack.text : 'Generate speech to listen & download MP3'}
+          </div>
+        </div>
+
+        <div className="vs-wave-bars" aria-hidden="true">
+          {[10, 18, 26, 14, 24, 28, 16, 22, 12, 20, 26, 15].map((h, i) => (
+            <span
+              key={i}
+              className="vs-wave-bar"
+              style={{
+                height: isPlaying ? `${((h + Math.round(currentTime * 15 + i * 7)) % 22) + 8}px` : `${Math.round(h * 0.45)}px`,
+                opacity: isPlaying ? 1 : 0.4,
+              }}
+            />
+          ))}
+        </div>
+
+        <div className="vs-player-time-wrap" style={{ flex: 1, display: 'flex', alignItems: 'center', gap: 10 }}>
+          <span style={{ fontSize: 11.5, color: '#a1a1aa', minWidth: 34 }}>{formatTime(currentTime)}</span>
+          <input
+            type="range"
+            min={0}
+            max={duration || 1}
+            step={0.1}
+            value={currentTime}
+            onChange={(e) => {
+              const t = Number(e.target.value);
+              setCurrentTime(t);
+              if (audioRef.current) audioRef.current.currentTime = t;
+            }}
+            style={{ flex: 1, accentColor: '#38bdf8' }}
+          />
+          <span style={{ fontSize: 11.5, color: '#a1a1aa', minWidth: 34 }}>{formatTime(duration)}</span>
+        </div>
+
+        {activeTrack && (
+          <a className="vs-btn" href={resolveAudioUrl(activeTrack.audioUrl)} download={activeTrack.filename} style={{ textDecoration: 'none', flexShrink: 0 }}>
+            <Download size={14} />
+            <span>MP3</span>
+          </a>
+        )}
+      </footer>
+
+      {/* Mobile Bottom Nav */}
+      <nav className="vs-mobile-nav" aria-label="Mobile Navigation">
+        <button className={`vs-mobile-nav-btn ${tab === 'speech' ? 'active' : ''}`} onClick={() => setTab('speech')}>
+          <Mic size={16} />
+          <span>Speech</span>
+        </button>
+        <button className={`vs-mobile-nav-btn ${tab === 'cloning' ? 'active' : ''}`} onClick={() => setTab('cloning')}>
+          <CopyCheck size={16} />
+          <span>Clone</span>
+        </button>
+        <button className={`vs-mobile-nav-btn ${tab === 'design' ? 'active' : ''}`} onClick={() => setTab('design')}>
+          <Wand2 size={16} />
+          <span>Design</span>
+        </button>
+        <button className={`vs-mobile-nav-btn ${tab === 'dialogue' ? 'active' : ''}`} onClick={() => setTab('dialogue')}>
+          <MessageSquareText size={16} />
+          <span>Dialogue</span>
+        </button>
+        <button className={`vs-mobile-nav-btn ${tab === 'voices' ? 'active' : ''}`} onClick={() => setTab('voices')}>
+          <Library size={16} />
+          <span>Voices</span>
+        </button>
+        <button className={`vs-mobile-nav-btn ${tab === 'history' ? 'active' : ''}`} onClick={() => setTab('history')}>
+          <History size={16} />
+          <span>History</span>
+        </button>
+      </nav>
+
+      {/* Install / Download App Modal for Laptop & Mobile */}
+      {showGetApp && (
+        <div className="vs-modal-backdrop" onClick={() => setShowGetApp(false)}>
+          <div className="vs-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Download and Install VoxCraft AI">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <Download size={19} color="#38bdf8" />
+                <h2 style={{ margin: 0, fontSize: 18, fontWeight: 800 }}>Get VoxCraft AI (Mobile & Laptop)</h2>
+              </div>
+              <button className="vs-btn" style={{ padding: '6px 9px' }} onClick={() => setShowGetApp(false)} aria-label="Close">
+                <X size={15} />
+              </button>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              {/* 1. Laptop Install / Download ZIP */}
+              <div className="vs-card" style={{ background: '#18181b', padding: 14 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 800, fontSize: 14, marginBottom: 6 }}>
+                  <Laptop size={16} color="#38bdf8" />
+                  <span>Laptop / Windows Desktop App</span>
+                </div>
+                <div style={{ fontSize: 12.5, color: '#d4d4d8', lineHeight: 1.55, marginBottom: 10 }}>
+                  • <strong>Install directly as a Desktop App:</strong> Click the Install icon in Chrome/Edge's address bar (or button below).
+                  <br />• <strong>Portable App Download:</strong> Download the ZIP and double-click <code>Launch-VoxCraft.bat</code>.
+                </div>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  {installPrompt && (
+                    <button className="vs-btn vs-btn-primary" onClick={triggerPwaInstall}>
+                      <Download size={14} /> Install Desktop App
+                    </button>
+                  )}
+                  <a className="vs-btn vs-btn-primary" href={apiUrl('/api/download-app')} download="VoxCraft-AI-App.zip" style={{ textDecoration: 'none' }}>
+                    <Download size={14} /> Download VoxCraft-AI-App.zip
+                  </a>
+                </div>
+              </div>
+
+              {/* 2. Mobile Install */}
+              <div className="vs-card" style={{ background: '#18181b', padding: 14 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 800, fontSize: 14, marginBottom: 6 }}>
+                  <Smartphone size={16} color="#34d399" />
+                  <span>Mobile App (Android & iPhone)</span>
+                </div>
+                <div style={{ fontSize: 12.5, color: '#d4d4d8', lineHeight: 1.55, marginBottom: 10 }}>
+                  Connect your phone to the same Wi-Fi (or phone hotspot) as your laptop, open this Wi-Fi URL in Chrome/Safari, and tap <strong>Add to Home Screen / Install App</strong>:
+                </div>
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 8 }}>
+                  <input className="vs-input" readOnly value={networkInfo?.mobileUrl || 'http://127.0.0.1:8010'} />
+                  <button className="vs-btn" onClick={copyMobileUrl}>
+                    {copiedUrl ? <Check size={14} color="#34d399" /> : <Copy size={14} />}
+                    {copiedUrl ? 'Copied' : 'Copy'}
+                  </button>
+                </div>
+                <div style={{ fontSize: 11.5, color: '#a1a1aa', lineHeight: 1.5, marginBottom: 10 }}>
+                  If using the Android APK, set your laptop Voice Server URL below:
+                </div>
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                  <input
+                    className="vs-input"
+                    placeholder="http://10.189.62.166:8010"
+                    value={serverUrl}
+                    onChange={(e) => setServerUrl(e.target.value)}
+                  />
+                  <button
+                    className="vs-btn vs-btn-primary"
+                    onClick={() => {
+                      localStorage.setItem(SERVER_URL_KEY, serverUrl.trim());
+                      setError(null);
+                      refreshData().catch(() => setError('Could not connect to that Server URL.'));
+                    }}
+                  >
+                    Save
+                  </button>
+                </div>
+              </div>
+
+              {/* 3. Where Voiceovers Save */}
+              <div className="vs-card" style={{ background: '#18181b', padding: 14, fontSize: 12, color: '#a1a1aa', lineHeight: 1.55 }}>
+                <strong style={{ color: '#fafafa' }}>Where your MP3 files save:</strong>
+                <div>• On Laptop: <code>{networkInfo?.outputsDir || 'voice-studio/outputs'}</code></div>
+                <div>• On Mobile or Laptop browser: Click <strong>MP3</strong> in the bottom player or History tab to save to your device Downloads folder.</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default App;

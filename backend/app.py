@@ -1,0 +1,954 @@
+import asyncio
+import hashlib
+import io
+import json
+import os
+import re
+import socket
+import time
+import uuid
+import zipfile
+from contextlib import asynccontextmanager
+from datetime import datetime
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+import edge_tts
+from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from .voice_engine import (
+    analyze_voice_sample,
+    apply_dsp_to_mp3,
+    design_voice_params,
+    pick_base_voice,
+)
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+OUTPUTS_DIR = BASE_DIR / "outputs"
+VOICES_DIR = BASE_DIR / "voices"
+SAMPLES_DIR = VOICES_DIR / "samples"
+OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+SAMPLES_DIR.mkdir(parents=True, exist_ok=True)
+
+HISTORY_FILE = OUTPUTS_DIR / "history.json"
+CUSTOM_VOICES_FILE = VOICES_DIR / "custom_voices.json"
+DIST_DIR = BASE_DIR / "frontend" / "dist"
+
+CURATED_PERSONAS = {
+    "hi-IN-MadhurNeural": ("Madhur (Hindi)", "Warm, natural Hindi male • Narration & Stories"),
+    "hi-IN-SwaraNeural": ("Swara (Hindi)", "Expressive Hindi female • Storytelling & Promos"),
+    "en-IN-NeerjaExpressiveNeural": ("Neerja (Indian)", "Expressive Indian English female • Commercials"),
+    "en-IN-PrabhatNeural": ("Prabhat (Indian)", "Confident Indian English male • Business & News"),
+    "ur-IN-GulNeural": ("Gul (Hindustani/Urdu)", "Warm Indian Urdu/Hindi female • Poetry & Drama"),
+    "ur-IN-SalmanNeural": ("Salman (Hindustani/Urdu)", "Clear Indian Urdu/Hindi male • Narration"),
+    "en-US-AndrewMultilingualNeural": ("Andrew (Multilingual)", "Warm male • Speaks English, Hindi & 40+ languages"),
+    "en-US-AvaMultilingualNeural": ("Ava (Multilingual)", "Expressive female • Speaks English, Hindi & 40+ languages"),
+    "en-US-BrianMultilingualNeural": ("Brian (Multilingual)", "Deep documentary male • English, Hindi & more"),
+    "en-US-EmmaMultilingualNeural": ("Emma (Multilingual)", "Bright friendly female • English, Hindi & more"),
+    "en-US-AriaNeural": ("Aria", "Crisp, clear US female • Podcasts & Tutorials"),
+    "en-US-GuyNeural": ("Guy", "Natural conversational US male • Casual & Tech"),
+    "en-GB-SoniaNeural": ("Sonia", "Polished British female • Audiobook & Luxury"),
+    "en-GB-RyanNeural": ("Ryan", "Smooth British male • Cinema & Narration"),
+    "ur-PK-UzmaNeural": ("Uzma (Urdu)", "Clear Urdu female • Poetry & Narration"),
+    "ur-PK-AsadNeural": ("Asad (Urdu)", "Deep Urdu male • Documentary & Storytelling"),
+}
+
+# Built-in studio-tuned Hindi voice personas (distinct pitch, vocal depth & EQ)
+PRESET_HINDI_VOICES: List[dict] = [
+    {
+        "id": "preset_hi_kabir",
+        "kind": "hindi-studio",
+        "name": "Kabir (Hindi Deep)",
+        "tagline": "Deep Hindi documentary male • Heavy bass & warm baritone",
+        "baseVoice": "hi-IN-MadhurNeural",
+        "gender": "Male",
+        "accent": "hi-IN",
+        "rate": -6,
+        "pitch": -8,
+        "formantShift": -0.06,
+        "bassDb": 3.5,
+        "trebleDb": 1.0,
+        "reverb": False,
+    },
+    {
+        "id": "preset_hi_rohan",
+        "kind": "hindi-studio",
+        "name": "Rohan (Hindi Energetic)",
+        "tagline": "Energetic Hindi YouTube & Shorts male • Fast & crisp",
+        "baseVoice": "hi-IN-MadhurNeural",
+        "gender": "Male",
+        "accent": "hi-IN",
+        "rate": 10,
+        "pitch": 4,
+        "formantShift": 0.03,
+        "bassDb": 0.5,
+        "trebleDb": 2.5,
+        "reverb": False,
+    },
+    {
+        "id": "preset_hi_vikram",
+        "kind": "hindi-studio",
+        "name": "Vikram (Hindi Thriller)",
+        "tagline": "Dramatic Hindi suspense & cinema male • Rich resonance",
+        "baseVoice": "hi-IN-MadhurNeural",
+        "gender": "Male",
+        "accent": "hi-IN",
+        "rate": -10,
+        "pitch": -11,
+        "formantShift": -0.08,
+        "bassDb": 4.0,
+        "trebleDb": 0.5,
+        "reverb": True,
+    },
+    {
+        "id": "preset_hi_aarav",
+        "kind": "hindi-studio",
+        "name": "Aarav (Hindi Calm)",
+        "tagline": "Gentle Hindi audiobook & motivation male • Smooth pace",
+        "baseVoice": "hi-IN-MadhurNeural",
+        "gender": "Male",
+        "accent": "hi-IN",
+        "rate": -5,
+        "pitch": -3,
+        "formantShift": -0.02,
+        "bassDb": 1.8,
+        "trebleDb": 1.2,
+        "reverb": False,
+    },
+    {
+        "id": "preset_hi_ananya",
+        "kind": "hindi-studio",
+        "name": "Ananya (Hindi Sweet)",
+        "tagline": "Bright, friendly Hindi female • Reels, Promos & Explainers",
+        "baseVoice": "hi-IN-SwaraNeural",
+        "gender": "Female",
+        "accent": "hi-IN",
+        "rate": 6,
+        "pitch": 4,
+        "formantShift": 0.03,
+        "bassDb": 0.5,
+        "trebleDb": 2.2,
+        "reverb": False,
+    },
+    {
+        "id": "preset_hi_meera",
+        "kind": "hindi-studio",
+        "name": "Meera (Hindi News)",
+        "tagline": "Confident Hindi news anchor & explainer female • Broadcast EQ",
+        "baseVoice": "hi-IN-SwaraNeural",
+        "gender": "Female",
+        "accent": "hi-IN",
+        "rate": 4,
+        "pitch": -2,
+        "formantShift": -0.02,
+        "bassDb": 1.5,
+        "trebleDb": 2.8,
+        "reverb": False,
+    },
+    {
+        "id": "preset_hi_kavya",
+        "kind": "hindi-studio",
+        "name": "Kavya (Hindi Poetry)",
+        "tagline": "Soft, soothing Hindi poetry & story female • Warm studio tone",
+        "baseVoice": "hi-IN-SwaraNeural",
+        "gender": "Female",
+        "accent": "hi-IN",
+        "rate": -8,
+        "pitch": -4,
+        "formantShift": -0.03,
+        "bassDb": 2.4,
+        "trebleDb": 0.8,
+        "reverb": True,
+    },
+    {
+        "id": "preset_hi_diya",
+        "kind": "hindi-studio",
+        "name": "Diya (Hinglish Multilingual)",
+        "tagline": "Natural female for mixed Hindi + English scripts",
+        "baseVoice": "en-US-AvaMultilingualNeural",
+        "gender": "Female",
+        "accent": "hi-IN",
+        "rate": 0,
+        "pitch": 0,
+        "formantShift": 0.0,
+        "bassDb": 1.0,
+        "trebleDb": 1.5,
+        "reverb": False,
+    },
+]
+PRESET_HINDI_BY_ID = {p["id"]: p for p in PRESET_HINDI_VOICES}
+
+_voices_cache: Optional[list] = None
+_cache_index: Dict[str, str] = {}
+
+
+async def ensure_voices_loaded() -> list:
+    global _voices_cache
+    if _voices_cache is None:
+        raw_voices = await edge_tts.list_voices()
+        enriched = []
+        for v in raw_voices:
+            short = v["ShortName"]
+            persona = CURATED_PERSONAS.get(short)
+            locale = v.get("Locale", "")
+            friendly = (
+                persona[0]
+                if persona
+                else short.split("-")[-1].replace("Neural", "").replace("Multilingual", "")
+            )
+            tagline = (
+                persona[1] if persona else f"{v.get('Gender', '')} Neural Voice ({locale})"
+            )
+            enriched.append(
+                {
+                    "id": short,
+                    "name": friendly,
+                    "tagline": tagline,
+                    "locale": locale,
+                    "gender": v.get("Gender", "Unknown"),
+                    "featured": short in CURATED_PERSONAS,
+                    "kind": "neural",
+                }
+            )
+        enriched.sort(key=lambda x: (not x["featured"], x["locale"], x["name"]))
+        _voices_cache = enriched
+    return _voices_cache
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    try:
+        await ensure_voices_loaded()
+    except Exception:
+        pass
+    yield
+
+
+app = FastAPI(title="VoxCraft AI — Human Voice Studio", version="2.2.0", lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+class GenerateRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=8000)
+    voice: str = "en-US-AndrewMultilingualNeural"
+    rate: int = Field(0, ge=-50, le=75)
+    pitch: int = Field(0, ge=-30, le=30)
+    volume: int = Field(0, ge=-50, le=50)
+
+
+class DialogueLine(BaseModel):
+    speaker: str = "Speaker"
+    voice: str
+    text: str = Field(..., min_length=1, max_length=2500)
+    rate: int = Field(0, ge=-50, le=75)
+    pitch: int = Field(0, ge=-30, le=30)
+
+
+class DialogueRequest(BaseModel):
+    title: str = "Multi-Speaker Dialogue"
+    lines: List[DialogueLine] = Field(..., min_length=1, max_length=30)
+
+
+class VoiceDesignRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=60)
+    prompt: str = Field(..., min_length=2, max_length=600)
+    gender: str = "Male"
+    age: str = "Adult"
+    accent: str = "American"
+    pitch: int = Field(0, ge=-25, le=25)
+    depth: int = Field(0, ge=-15, le=15)
+    speed: int = Field(0, ge=-40, le=50)
+    warmth: int = Field(0, ge=-8, le=8)
+    crispness: int = Field(0, ge=-8, le=8)
+    reverb: bool = False
+    sampleText: Optional[str] = None
+    saveVoice: bool = False
+
+
+def fmt_rate(rate: int) -> str:
+    return f"{rate:+d}%"
+
+
+def fmt_pitch(pitch: int) -> str:
+    return f"{pitch:+d}Hz"
+
+
+def fmt_volume(volume: int) -> str:
+    return f"{volume:+d}%"
+
+
+def load_json(path: Path) -> list:
+    if not path.exists():
+        return []
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+
+
+def save_json(path: Path, data: list) -> None:
+    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
+def get_voice_profile(voice_id: str) -> Optional[dict]:
+    if voice_id in PRESET_HINDI_BY_ID:
+        return PRESET_HINDI_BY_ID[voice_id]
+    for item in load_json(CUSTOM_VOICES_FILE):
+        if item.get("id") == voice_id:
+            return item
+    return None
+
+
+def make_cache_key(text: str, voice: str, rate: int, pitch: int, volume: int) -> str:
+    payload = f"{text.strip()}|{voice}|{rate}|{pitch}|{volume}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
+
+
+def detect_script(text: str) -> str:
+    if re.search(r"[\u0900-\u097F]", text):
+        return "devanagari"
+    if re.search(r"[\u0600-\u06FF]", text):
+        return "arabic"
+    return "latin"
+
+
+def resolve_safe_edge_params(
+    text: str, voice_id: str, rate: int, pitch: int
+) -> Tuple[str, int, int, Optional[dict], str]:
+    """
+    Resolve profile + prevent Edge TTS failures:
+    - Auto-routes Devanagari Hindi text on English-only voices to Hindi Neural voice.
+    - Auto-routes Urdu/Arabic script to Urdu Neural voice.
+    - Prevents 1006 ConnectionClosedBeforeAudio by keeping SSML pitch=0 on Multilingual/Expressive voices.
+    """
+    profile = get_voice_profile(voice_id)
+    base_voice = profile["baseVoice"] if profile else voice_id
+    eff_rate = max(-50, min(75, (int(profile.get("rate", 0)) if profile else 0) + rate))
+    eff_pitch = max(-30, min(30, (int(profile.get("pitch", 0)) if profile else 0) + pitch))
+    label = (
+        profile.get("name", voice_id)
+        if profile
+        else (CURATED_PERSONAS.get(voice_id, (voice_id,))[0])
+    )
+
+    script = detect_script(text)
+    is_female = (
+        (profile and profile.get("gender") == "Female")
+        or any(n in base_voice for n in ("Swara", "Neerja", "Ava", "Aria", "Emma", "Sonia", "Uzma", "Gul"))
+    )
+
+    if script == "devanagari":
+        if not base_voice.startswith("hi-"):
+            base_voice = "hi-IN-SwaraNeural" if is_female else "hi-IN-MadhurNeural"
+            label = f"{label} → Hindi"
+    elif script == "arabic":
+        if not base_voice.startswith(("ur-", "ar-")):
+            base_voice = "ur-IN-GulNeural" if is_female else "ur-IN-SalmanNeural"
+            label = f"{label} → Urdu"
+
+    # Multilingual & Expressive voices reject non-zero SSML pitch on Edge TTS
+    if "Multilingual" in base_voice or "Expressive" in base_voice:
+        eff_pitch = 0
+
+    return base_voice, eff_rate, eff_pitch, profile, label
+
+
+def split_into_fast_chunks(text: str, max_chars: int = 260) -> List[str]:
+    cleaned = text.strip()
+    if len(cleaned) <= max_chars:
+        return [cleaned]
+    sentences = re.split(r"(?<=[.!?।؟])\s+", cleaned)
+    chunks: List[str] = []
+    current = ""
+    for sent in sentences:
+        if not sent:
+            continue
+        if len(current) + len(sent) + 1 <= max_chars:
+            current = f"{current} {sent}".strip()
+        else:
+            if current:
+                chunks.append(current)
+            current = sent
+    if current:
+        chunks.append(current)
+    return chunks or [cleaned]
+
+
+async def synth_raw_bytes(text: str, voice: str, rate: int, pitch: int, volume: int) -> bytes:
+    """Synthesize bytes with automatic fallback retry if Edge TTS closes or rejects parameters."""
+    attempts = [
+        (voice, rate, pitch, volume),
+        (voice, 0, 0, 0),
+    ]
+    script = detect_script(text)
+    fallback_voice = (
+        "hi-IN-SwaraNeural"
+        if script == "devanagari"
+        else "ur-IN-GulNeural"
+        if script == "arabic"
+        else "en-US-AriaNeural"
+    )
+    if fallback_voice != voice:
+        attempts.append((fallback_voice, 0, 0, 0))
+
+    last_err: Optional[Exception] = None
+    for v, r, p, vol in attempts:
+        try:
+            comm = edge_tts.Communicate(
+                text=text.strip(),
+                voice=v,
+                rate=fmt_rate(r),
+                pitch=fmt_pitch(p),
+                volume=fmt_volume(vol),
+            )
+            buf = bytearray()
+            async for chunk in comm.stream():
+                if chunk.get("type") == "audio":
+                    buf.extend(chunk["data"])
+            if len(buf) > 0:
+                return bytes(buf)
+        except Exception as exc:
+            last_err = exc
+            await asyncio.sleep(0.15)
+
+    raise RuntimeError(str(last_err or "Speech synthesis returned empty audio"))
+
+
+async def synthesize_with_profile(
+    text: str,
+    voice_id: str,
+    out_path: Path,
+    rate: int = 0,
+    pitch: int = 0,
+    volume: int = 0,
+) -> str:
+    base_voice, eff_rate, eff_pitch, profile, label = resolve_safe_edge_params(
+        text, voice_id, rate, pitch
+    )
+
+    chunks = split_into_fast_chunks(text)
+    if len(chunks) == 1:
+        audio_bytes = await synth_raw_bytes(chunks[0], base_voice, eff_rate, eff_pitch, volume)
+    else:
+        parts = await asyncio.gather(
+            *[synth_raw_bytes(c, base_voice, eff_rate, eff_pitch, volume) for c in chunks]
+        )
+        audio_bytes = b"".join(parts)
+
+    if not profile:
+        out_path.write_bytes(audio_bytes)
+        return label
+
+    raw_tmp = out_path.with_suffix(".raw.mp3")
+    try:
+        raw_tmp.write_bytes(audio_bytes)
+        apply_dsp_to_mp3(
+            raw_tmp,
+            out_path,
+            formant_shift=float(profile.get("formantShift", 0.0)),
+            bass_db=float(profile.get("bassDb", 0.0)),
+            treble_db=float(profile.get("trebleDb", 0.0)),
+            reverb=bool(profile.get("reverb", False)),
+        )
+    finally:
+        if raw_tmp.exists():
+            raw_tmp.unlink(missing_ok=True)
+
+    return label
+
+
+def get_lan_ip() -> Tuple[str, List[Dict[str, str]]]:
+    """
+    Detect the real Wi-Fi / Ethernet LAN IPv4 address on Windows, ignoring VPN/virtual adapters
+    such as Cloudflare WARP (172.16.0.2), vEthernet, VirtualBox, or Bluetooth.
+    """
+    candidates: List[Dict[str, str]] = []
+    try:
+        import subprocess
+        out = subprocess.check_output(["ipconfig"], text=True, errors="ignore", timeout=5)
+        current_adapter = "Network"
+        for raw_line in out.splitlines():
+            line = raw_line.strip()
+            if raw_line and not raw_line.startswith(" ") and line.endswith(":"):
+                current_adapter = line.rstrip(":")
+            elif "IPv4 Address" in line and ":" in line:
+                ip = line.split(":", 1)[1].strip()
+                if ip and ip != "127.0.0.1":
+                    candidates.append({"adapter": current_adapter, "ip": ip})
+    except Exception:
+        pass
+
+    ignored_keywords = ("cloudflare", "warp", "vethernet", "vmware", "virtual", "wsl", "bluetooth", "tailscale", "zerotier")
+    preferred = [
+        c for c in candidates
+        if not any(k in c["adapter"].lower() for k in ignored_keywords) and c["ip"] != "172.16.0.2"
+    ]
+    wifi = [c for c in preferred if "wi-fi" in c["adapter"].lower() or "wlan" in c["adapter"].lower()]
+    if wifi:
+        return wifi[0]["ip"], candidates
+    if preferred:
+        return preferred[0]["ip"], candidates
+
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))
+        ip = s.getsockname()[0]
+        s.close()
+        return ip, candidates
+    except Exception:
+        return "127.0.0.1", candidates
+
+
+@app.get("/api/health")
+def health():
+    return {"status": "ok", "engine": "edge-tts-turbo-stream"}
+
+
+@app.get("/api/network-info")
+def network_info():
+    lan_ip, adapters = get_lan_ip()
+    return {
+        "localUrl": "http://127.0.0.1:8010",
+        "mobileUrl": f"http://{lan_ip}:8010",
+        "lanIp": lan_ip,
+        "adapters": adapters,
+        "outputsDir": str(OUTPUTS_DIR),
+        "projectDir": str(BASE_DIR),
+    }
+
+
+@app.get("/api/download-app")
+def download_portable_app():
+    """Package VoxCraft AI into a downloadable ZIP for laptop backup/sharing."""
+    mem = io.BytesIO()
+    with zipfile.ZipFile(mem, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for rel in ("Launch-VoxCraft.bat", "requirements.txt", "README.md"):
+            p = BASE_DIR / rel
+            if p.exists():
+                zf.write(p, f"VoxCraft-AI/{rel}")
+        for folder in (BASE_DIR / "backend", BASE_DIR / "frontend" / "dist"):
+            if folder.exists():
+                for fpath in folder.rglob("*"):
+                    if fpath.is_file() and "__pycache__" not in fpath.parts:
+                        zf.write(fpath, f"VoxCraft-AI/{fpath.relative_to(BASE_DIR)}")
+    mem.seek(0)
+    return Response(
+        content=mem.read(),
+        media_type="application/zip",
+        headers={"Content-Disposition": "attachment; filename=VoxCraft-AI-App.zip"},
+    )
+
+
+@app.get("/api/voices")
+async def list_voices():
+    neural = await ensure_voices_loaded()
+    custom_raw = load_json(CUSTOM_VOICES_FILE)
+    custom_items = [
+        {
+            "id": c["id"],
+            "name": c["name"],
+            "tagline": c["tagline"],
+            "locale": c.get("accent", "Custom"),
+            "gender": c.get("gender", "Custom"),
+            "featured": True,
+            "kind": c.get("kind", "designed"),
+        }
+        for c in custom_raw
+    ]
+    hindi_presets = [
+        {
+            "id": p["id"],
+            "name": p["name"],
+            "tagline": p["tagline"],
+            "locale": p["accent"],
+            "gender": p["gender"],
+            "featured": True,
+            "kind": "hindi-studio",
+        }
+        for p in PRESET_HINDI_VOICES
+    ]
+    return {"voices": custom_items + hindi_presets + neural, "customVoices": custom_raw}
+
+
+@app.get("/api/stream")
+async def stream_speech(
+    text: str = Query(..., min_length=1, max_length=8000),
+    voice: str = Query("en-US-AndrewMultilingualNeural"),
+    rate: int = Query(0, ge=-50, le=75),
+    pitch: int = Query(0, ge=-30, le=30),
+    volume: int = Query(0, ge=-50, le=50),
+    id: Optional[str] = Query(None),
+):
+    cache_key = make_cache_key(text, voice, rate, pitch, volume)
+    cached_filename = _cache_index.get(cache_key)
+    if cached_filename:
+        cached_path = OUTPUTS_DIR / cached_filename
+        if cached_path.exists():
+            def cached_iter():
+                with cached_path.open("rb") as f:
+                    while True:
+                        block = f.read(16384)
+                        if not block:
+                            break
+                        yield block
+
+            return StreamingResponse(
+                cached_iter(),
+                media_type="audio/mpeg",
+                headers={"X-VoxCraft-Cache": "HIT", "Cache-Control": "no-store"},
+            )
+
+    base_voice, eff_rate, eff_pitch, _profile, voice_label = resolve_safe_edge_params(
+        text, voice, rate, pitch
+    )
+
+    file_id = (id or uuid.uuid4().hex[:12])[:16]
+    filename = f"voice_{file_id}.mp3"
+    out_path = OUTPUTS_DIR / filename
+
+    async def audio_generator():
+        collected = bytearray()
+        streamed_ok = False
+        try:
+            comm = edge_tts.Communicate(
+                text=text.strip(),
+                voice=base_voice,
+                rate=fmt_rate(eff_rate),
+                pitch=fmt_pitch(eff_pitch),
+                volume=fmt_volume(volume),
+            )
+            async for chunk in comm.stream():
+                if chunk.get("type") == "audio":
+                    data = chunk["data"]
+                    collected.extend(data)
+                    yield data
+            if len(collected) > 0:
+                streamed_ok = True
+        except Exception:
+            streamed_ok = False
+
+        # Automatic fallback recovery if streaming errored before sending audio
+        if not streamed_ok:
+            try:
+                fallback_bytes = await synth_raw_bytes(text, base_voice, eff_rate, eff_pitch, volume)
+                collected.extend(fallback_bytes)
+                yield fallback_bytes
+                streamed_ok = True
+            except Exception:
+                return
+
+        if streamed_ok and collected:
+            out_path.write_bytes(bytes(collected))
+            _cache_index[cache_key] = filename
+            entry = {
+                "id": file_id,
+                "filename": filename,
+                "audioUrl": f"/api/audio/{filename}",
+                "text": text.strip(),
+                "voice": voice,
+                "voiceLabel": voice_label,
+                "rate": rate,
+                "pitch": pitch,
+                "volume": volume,
+                "mode": "stream",
+                "createdAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "sizeBytes": len(collected),
+            }
+            history = load_json(HISTORY_FILE)
+            if not any(h.get("id") == file_id for h in history):
+                history.insert(0, entry)
+                save_json(HISTORY_FILE, history[:80])
+
+    return StreamingResponse(
+        audio_generator(),
+        media_type="audio/mpeg",
+        headers={"X-VoxCraft-Cache": "MISS", "Cache-Control": "no-store"},
+    )
+
+
+@app.post("/api/clone-voice")
+async def clone_voice(
+    name: str = Form(...),
+    accent: str = Form("Indian English"),
+    genderOverride: str = Form("Auto"),
+    notes: str = Form(""),
+    sample: UploadFile = File(...),
+):
+    voice_id = f"clone_{uuid.uuid4().hex[:10]}"
+    ext = Path(sample.filename or "sample.webm").suffix or ".webm"
+    sample_path = SAMPLES_DIR / f"{voice_id}{ext}"
+
+    content = await sample.read()
+    if len(content) < 2000:
+        raise HTTPException(status_code=400, detail="Audio sample is empty or too short.")
+    sample_path.write_bytes(content)
+
+    try:
+        profile = analyze_voice_sample(sample_path)
+    except Exception as exc:
+        sample_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    resolved_gender = profile["inferredGender"] if genderOverride == "Auto" else genderOverride
+    base_voice = pick_base_voice(resolved_gender, accent, notes)
+
+    custom_entry = {
+        "id": voice_id,
+        "kind": "cloned",
+        "name": name.strip(),
+        "tagline": f"Cloned Profile ({profile['f0Hz']} Hz • {resolved_gender} • {accent})",
+        "baseVoice": base_voice,
+        "gender": resolved_gender,
+        "accent": accent,
+        "rate": 0,
+        "pitch": profile["pitch"],
+        "formantShift": profile["formantShift"],
+        "bassDb": profile["bassDb"],
+        "trebleDb": profile["trebleDb"],
+        "reverb": False,
+        "analysis": profile,
+        "sampleFile": sample_path.name,
+        "createdAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    }
+
+    custom_list = load_json(CUSTOM_VOICES_FILE)
+    custom_list.insert(0, custom_entry)
+    save_json(CUSTOM_VOICES_FILE, custom_list)
+    return custom_entry
+
+
+@app.post("/api/design-voice")
+async def design_voice(req: VoiceDesignRequest):
+    base_voice, params = design_voice_params(
+        prompt=req.prompt,
+        gender=req.gender,
+        age=req.age,
+        accent=req.accent,
+        pitch=req.pitch,
+        depth=req.depth,
+        speed=req.speed,
+        warmth=req.warmth,
+        crispness=req.crispness,
+        reverb=req.reverb,
+    )
+
+    preview_id = uuid.uuid4().hex[:10]
+    preview_filename = f"design_preview_{preview_id}.mp3"
+    preview_path = OUTPUTS_DIR / preview_filename
+    raw_tmp = OUTPUTS_DIR / f"_raw_{preview_id}.mp3"
+
+    sample_text = (
+        req.sampleText.strip()
+        if req.sampleText and req.sampleText.strip()
+        else f"Hello! This is {req.name}. {req.prompt[:120]}"
+    )
+
+    try:
+        safe_voice, eff_rate, eff_pitch, _, _ = resolve_safe_edge_params(
+            sample_text, base_voice, params["rate"], params["pitch"]
+        )
+        audio_bytes = await synth_raw_bytes(sample_text, safe_voice, eff_rate, eff_pitch, 0)
+        raw_tmp.write_bytes(audio_bytes)
+        apply_dsp_to_mp3(
+            raw_tmp,
+            preview_path,
+            formant_shift=params["formantShift"],
+            bass_db=params["bassDb"],
+            treble_db=params["trebleDb"],
+            reverb=params["reverb"],
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Voice design synthesis failed: {exc}")
+    finally:
+        if raw_tmp.exists():
+            raw_tmp.unlink(missing_ok=True)
+
+    saved_voice = None
+    if req.saveVoice:
+        voice_id = f"design_{uuid.uuid4().hex[:10]}"
+        saved_voice = {
+            "id": voice_id,
+            "kind": "designed",
+            "name": req.name.strip(),
+            "tagline": f"Designed ({params['gender']} • {params['accent']}): {req.prompt[:65]}",
+            **params,
+            "prompt": req.prompt,
+            "createdAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        custom_list = load_json(CUSTOM_VOICES_FILE)
+        custom_list.insert(0, saved_voice)
+        save_json(CUSTOM_VOICES_FILE, custom_list)
+
+    return {
+        "audioUrl": f"/api/audio/{preview_filename}",
+        "filename": preview_filename,
+        "params": params,
+        "savedVoice": saved_voice,
+    }
+
+
+@app.delete("/api/custom-voices/{voice_id}")
+def delete_custom_voice(voice_id: str):
+    items = load_json(CUSTOM_VOICES_FILE)
+    remaining = []
+    for item in items:
+        if item.get("id") == voice_id:
+            sf = item.get("sampleFile")
+            if sf:
+                sp = SAMPLES_DIR / os.path.basename(sf)
+                if sp.exists():
+                    sp.unlink(missing_ok=True)
+        else:
+            remaining.append(item)
+    save_json(CUSTOM_VOICES_FILE, remaining)
+    return {"ok": True}
+
+
+@app.post("/api/generate")
+async def generate_speech(req: GenerateRequest):
+    t0 = time.perf_counter()
+    cache_key = make_cache_key(req.text, req.voice, req.rate, req.pitch, req.volume)
+    cached_filename = _cache_index.get(cache_key)
+    if cached_filename and (OUTPUTS_DIR / cached_filename).exists():
+        history = load_json(HISTORY_FILE)
+        for h in history:
+            if h.get("filename") == cached_filename:
+                return {**h, "cached": True, "latencyMs": round((time.perf_counter() - t0) * 1000)}
+
+    file_id = uuid.uuid4().hex[:12]
+    filename = f"voice_{file_id}.mp3"
+    out_path = OUTPUTS_DIR / filename
+
+    try:
+        voice_label = await synthesize_with_profile(
+            text=req.text,
+            voice_id=req.voice,
+            out_path=out_path,
+            rate=req.rate,
+            pitch=req.pitch,
+            volume=req.volume,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Voice synthesis failed: {exc}")
+
+    if not out_path.exists() or out_path.stat().st_size == 0:
+        raise HTTPException(status_code=500, detail="Generated audio file was empty.")
+
+    _cache_index[cache_key] = filename
+    latency_ms = round((time.perf_counter() - t0) * 1000)
+
+    entry = {
+        "id": file_id,
+        "filename": filename,
+        "audioUrl": f"/api/audio/{filename}",
+        "text": req.text.strip(),
+        "voice": req.voice,
+        "voiceLabel": voice_label,
+        "rate": req.rate,
+        "pitch": req.pitch,
+        "volume": req.volume,
+        "mode": "speech",
+        "latencyMs": latency_ms,
+        "createdAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "sizeBytes": out_path.stat().st_size,
+    }
+    history = load_json(HISTORY_FILE)
+    history.insert(0, entry)
+    save_json(HISTORY_FILE, history[:80])
+    return entry
+
+
+@app.post("/api/generate-dialogue")
+async def generate_dialogue(req: DialogueRequest):
+    t0 = time.perf_counter()
+    file_id = uuid.uuid4().hex[:12]
+    filename = f"dialogue_{file_id}.mp3"
+    out_path = OUTPUTS_DIR / filename
+
+    part_paths = [OUTPUTS_DIR / f"_tmp_{file_id}_{idx}.mp3" for idx in range(len(req.lines))]
+    try:
+        await asyncio.gather(
+            *[
+                synthesize_with_profile(
+                    text=line.text,
+                    voice_id=line.voice,
+                    out_path=part_paths[idx],
+                    rate=line.rate,
+                    pitch=line.pitch,
+                )
+                for idx, line in enumerate(req.lines)
+            ]
+        )
+        with out_path.open("wb") as merged:
+            for pp in part_paths:
+                merged.write(pp.read_bytes())
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Dialogue synthesis failed: {exc}")
+    finally:
+        for pp in part_paths:
+            if pp.exists():
+                pp.unlink(missing_ok=True)
+
+    entry = {
+        "id": file_id,
+        "filename": filename,
+        "audioUrl": f"/api/audio/{filename}",
+        "text": " | ".join(f"{l.speaker}: {l.text.strip()}" for l in req.lines),
+        "voice": req.lines[0].voice,
+        "voiceLabel": f"Dialogue ({len(req.lines)} lines)",
+        "rate": 0,
+        "pitch": 0,
+        "volume": 0,
+        "mode": "dialogue",
+        "latencyMs": round((time.perf_counter() - t0) * 1000),
+        "createdAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "sizeBytes": out_path.stat().st_size,
+    }
+    history = load_json(HISTORY_FILE)
+    history.insert(0, entry)
+    save_json(HISTORY_FILE, history[:80])
+    return entry
+
+
+@app.get("/api/audio/{filename}")
+def get_audio(filename: str):
+    safe_name = os.path.basename(filename)
+    path = OUTPUTS_DIR / safe_name
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="Audio file not found")
+    return FileResponse(path, media_type="audio/mpeg", filename=safe_name)
+
+
+@app.get("/api/history")
+def get_history():
+    return {"items": load_json(HISTORY_FILE)}
+
+
+@app.delete("/api/history/{item_id}")
+def delete_history_item(item_id: str):
+    history = load_json(HISTORY_FILE)
+    remaining = []
+    for item in history:
+        if item.get("id") == item_id:
+            audio_path = OUTPUTS_DIR / os.path.basename(item.get("filename", ""))
+            if audio_path.exists():
+                audio_path.unlink(missing_ok=True)
+        else:
+            remaining.append(item)
+    save_json(HISTORY_FILE, remaining)
+    return {"ok": True}
+
+
+if DIST_DIR.exists():
+    app.mount("/", StaticFiles(directory=str(DIST_DIR), html=True), name="static")

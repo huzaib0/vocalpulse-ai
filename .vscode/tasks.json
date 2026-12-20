@@ -1,0 +1,25 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Run VoxCraft AI Desktop App",
+      "type": "shell",
+      "command": "C:\\Users\\HUZAIB\\AppData\\Local\\Python\\bin\\python.exe desktop_app.py",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      }
+    },
+    {
+      "label": "Run VoxCraft Mobile/LAN Server",
+      "type": "shell",
+      "command": "C:\\Users\\HUZAIB\\AppData\\Local\\Python\\bin\\python.exe -m uvicorn backend.app:app --host 0.0.0.0 --port 8010",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      }
+    }
+  ]
+}

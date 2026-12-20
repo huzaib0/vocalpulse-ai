@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">VoxCraft AI</string>
+    <string name="title_activity_main">VoxCraft AI</string>
+    <string name="package_name">com.voxcraft.voicestudio</string>
+    <string name="custom_url_scheme">com.voxcraft.voicestudio</string>
+</resources>

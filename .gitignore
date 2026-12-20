@@ -1,0 +1,24 @@
+# Python & PyInstaller
+__pycache__/
+*.py[cod]
+build/
+dist/
+*.exe
+*.spec
+.venv/
+venv/
+
+# Node & Capacitor build artifacts
+node_modules/
+frontend/dist/
+mobile-android/android/app/build/
+mobile-android/android/.gradle/
+mobile-android/android/local.properties
+mobile-android/VoxCraftAI.apk
+
+# Runtime generated user audio & recordings
+outputs/*.mp3
+outputs/*.wav
+outputs/history.json
+voices/custom_voices.json
+voices/samples/

@@ -1,0 +1,13 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Launch VoxCraft AI Desktop App",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/desktop_app.py",
+      "cwd": "${workspaceFolder}",
+      "python": "C:\\Users\\HUZAIB\\AppData\\Local\\Python\\bin\\python.exe"
+    }
+  ]
+}
