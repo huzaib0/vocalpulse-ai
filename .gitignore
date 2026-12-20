@@ -15,6 +15,7 @@ mobile-android/android/app/build/
 mobile-android/android/.gradle/
 mobile-android/android/local.properties
 mobile-android/VoxCraftAI.apk
+*.apk
 
 # Runtime generated user audio & recordings
 outputs/*.mp3

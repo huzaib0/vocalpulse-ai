@@ -1529,8 +1529,17 @@ export function App() {
                       <Download size={14} /> Install Desktop App
                     </button>
                   )}
-                  <a className="vs-btn vs-btn-primary" href={apiUrl('/api/download-app')} download="VocalPulse-AI-App.zip" style={{ textDecoration: 'none' }}>
-                    <Download size={14} /> Download VocalPulse-AI-App.zip
+                  <a
+                    className="vs-btn vs-btn-primary"
+                    href="https://github.com/huzaib0/vocalpulse-ai/releases/download/v1.0.0/VocalPulseAI.exe"
+                    target="_blank"
+                    rel="noreferrer"
+                    style={{ textDecoration: 'none' }}
+                  >
+                    <Download size={14} /> Download Windows (.exe)
+                  </a>
+                  <a className="vs-btn" href={apiUrl('/api/download-app')} download="VocalPulse-AI-App.zip" style={{ textDecoration: 'none' }}>
+                    <Download size={14} /> Portable ZIP
                   </a>
                 </div>
               </div>
@@ -1539,7 +1548,18 @@ export function App() {
               <div className="vs-card" style={{ background: '#18181b', padding: 14 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 800, fontSize: 14, marginBottom: 6 }}>
                   <Smartphone size={16} color="#34d399" />
-                  <span>Mobile App (Android & iPhone)</span>
+                  <span>Mobile App (Android APK & iPhone PWA)</span>
+                </div>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
+                  <a
+                    className="vs-btn vs-btn-primary"
+                    href="https://github.com/huzaib0/vocalpulse-ai/releases"
+                    target="_blank"
+                    rel="noreferrer"
+                    style={{ textDecoration: 'none' }}
+                  >
+                    <Download size={14} /> Download Android APK (Releases)
+                  </a>
                 </div>
                 <div style={{ fontSize: 12.5, color: '#d4d4d8', lineHeight: 1.55, marginBottom: 10 }}>
                   Connect your phone to the same Wi-Fi (or phone hotspot) as your laptop, open this Wi-Fi URL in Chrome/Safari, and tap <strong>Add to Home Screen / Install App</strong>:
