@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: vocalpulse-ai
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: VOCALPULSE_DATA_DIR
+        value: /data
+      - key: APP_SECRET
+        generateValue: true
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: PUBLIC_BASE_URL
+        sync: false

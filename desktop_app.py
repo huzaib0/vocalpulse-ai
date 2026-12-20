@@ -4,8 +4,11 @@ import os
 import shutil
 import sys
 import time
+import urllib.parse
+import urllib.request
 import uuid
 import wave
+import webbrowser
 from datetime import datetime
 from pathlib import Path
 from typing import List, Optional
@@ -19,9 +22,11 @@ from PyQt6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
+    QDialog,
     QFileDialog,
     QFrame,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -73,6 +78,7 @@ OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
 SAMPLES_DIR.mkdir(parents=True, exist_ok=True)
 HISTORY_FILE = OUTPUTS_DIR / "history.json"
 CUSTOM_VOICES_FILE = VOICES_DIR / "custom_voices.json"
+CLOUD_SESSION_FILE = APP_DATA_DIR / "cloud_session.json"
 
 backend_app.OUTPUTS_DIR = OUTPUTS_DIR
 backend_app.VOICES_DIR = VOICES_DIR
@@ -229,6 +235,7 @@ class VoxCraftDesktopApp(QMainWindow):
         self.history: List[dict] = load_json(HISTORY_FILE)
         self.current_audio_path: Optional[Path] = None
         self.workers: List[QThread] = []
+        self.cloud_session = self._load_cloud_session()
 
         # Mic recording state
         self.recording_stream: Optional[sd.InputStream] = None
@@ -288,6 +295,10 @@ class VoxCraftDesktopApp(QMainWindow):
             self.nav_buttons.append(btn)
 
         sb_layout.addStretch()
+        self.cloud_btn = QPushButton(self._cloud_btn_label())
+        self.cloud_btn.clicked.connect(self._open_cloud_account_dialog)
+        sb_layout.addWidget(self.cloud_btn)
+
         open_out_btn = QPushButton("Open Outputs Folder")
         open_out_btn.clicked.connect(self._open_outputs_folder)
         sb_layout.addWidget(open_out_btn)
@@ -1194,6 +1205,119 @@ class VoxCraftDesktopApp(QMainWindow):
         w.failed.connect(self._on_gen_failed)
         self.workers.append(w)
         w.start()
+
+    def _load_cloud_session(self) -> dict:
+        if CLOUD_SESSION_FILE.exists():
+            try:
+                return json.loads(CLOUD_SESSION_FILE.read_text(encoding="utf-8"))
+            except Exception:
+                pass
+        return {"cloudUrl": os.getenv("VOCALPULSE_CLOUD_URL", "").strip(), "token": "", "user": None}
+
+    def _save_cloud_session(self) -> None:
+        CLOUD_SESSION_FILE.write_text(json.dumps(self.cloud_session, indent=2), encoding="utf-8")
+        if hasattr(self, "cloud_btn"):
+            self.cloud_btn.setText(self._cloud_btn_label())
+
+    def _cloud_btn_label(self) -> str:
+        user = (self.cloud_session or {}).get("user")
+        if user and user.get("name"):
+            return f"Google: {user['name'][:16]}"
+        return "Google Sign-Up / Cloud"
+
+    def _open_cloud_account_dialog(self):
+        dlg = QDialog(self)
+        dlg.setWindowTitle("VocalPulse AI — Google Account & Cloud Server")
+        dlg.resize(440, 260)
+        lay = QVBoxLayout(dlg)
+
+        user = self.cloud_session.get("user")
+        status_lbl = QLabel(
+            f"Signed in as: {user['name']} ({user['email']})"
+            if user
+            else "Not signed in (using local standalone Voice Studio)."
+        )
+        status_lbl.setWordWrap(True)
+        lay.addWidget(status_lbl)
+
+        lay.addWidget(QLabel("Cloud Server URL (e.g. https://vocalpulse-ai.onrender.com):"))
+        url_input = QLineEdit(self.cloud_session.get("cloudUrl", ""))
+        url_input.setPlaceholderText("https://your-app.onrender.com")
+        lay.addWidget(url_input)
+
+        btn_row = QHBoxLayout()
+        google_btn = QPushButton("Continue with Google")
+        google_btn.setObjectName("PrimaryBtn")
+        signout_btn = QPushButton("Sign Out")
+        signout_btn.setVisible(bool(user))
+        close_btn = QPushButton("Save & Close")
+        btn_row.addWidget(google_btn)
+        btn_row.addWidget(signout_btn)
+        btn_row.addWidget(close_btn)
+        lay.addLayout(btn_row)
+
+        def on_save():
+            self.cloud_session["cloudUrl"] = url_input.text().strip().rstrip("/")
+            self._save_cloud_session()
+            dlg.accept()
+
+        def on_signout():
+            self.cloud_session["token"] = ""
+            self.cloud_session["user"] = None
+            self._save_cloud_session()
+            status_lbl.setText("Signed out.")
+            signout_btn.setVisible(False)
+
+        def on_google_signin():
+            base = url_input.text().strip().rstrip("/")
+            if not base:
+                QMessageBox.warning(dlg, "Cloud Server URL Needed", "Enter your Cloud Server URL first (e.g. https://vocalpulse-ai.onrender.com).")
+                return
+            self.cloud_session["cloudUrl"] = base
+            self._save_cloud_session()
+            challenge = uuid.uuid4().hex
+            login_url = f"{base}/api/auth/google/login?mode=app&challenge={urllib.parse.quote(challenge)}"
+            webbrowser.open(login_url)
+            status_lbl.setText("Waiting for Google Sign-In in your browser...")
+            google_btn.setEnabled(False)
+
+            async def poll_job():
+                deadline = time.time() + 180
+                while time.time() < deadline:
+                    await asyncio.sleep(1.5)
+                    try:
+                        req = urllib.request.Request(f"{base}/api/auth/google/poll?challenge={urllib.parse.quote(challenge)}")
+                        with urllib.request.urlopen(req, timeout=8) as resp:
+                            data = json.loads(resp.read().decode("utf-8"))
+                        if data.get("status") == "complete" and data.get("token"):
+                            return data
+                    except Exception:
+                        pass
+                raise RuntimeError("Google Sign-In timed out.")
+
+            def on_done(data: dict):
+                self.cloud_session["token"] = data["token"]
+                self.cloud_session["user"] = data.get("user")
+                self._save_cloud_session()
+                u = data.get("user") or {}
+                status_lbl.setText(f"Signed in as: {u.get('name', '')} ({u.get('email', '')})")
+                signout_btn.setVisible(True)
+                google_btn.setEnabled(True)
+
+            def on_err(msg: str):
+                status_lbl.setText(msg)
+                google_btn.setEnabled(True)
+
+            w = AsyncWorker(poll_job)
+            w.finished_data.connect(on_done)
+            w.failed.connect(on_err)
+            self.workers.append(w)
+            w.start()
+
+        close_btn.clicked.connect(on_save)
+        signout_btn.clicked.connect(on_signout)
+        google_btn.clicked.connect(on_google_signin)
+        dlg.exec()
 
     # ==================== HISTORY ====================
     def _refresh_history_list(self):

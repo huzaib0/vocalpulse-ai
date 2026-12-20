@@ -14,12 +14,13 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 import edge_tts
-from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from .auth import CloudAuthManager, build_auth_router
 from .voice_engine import (
     analyze_voice_sample,
     apply_dsp_to_mp3,
@@ -28,8 +29,9 @@ from .voice_engine import (
 )
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-OUTPUTS_DIR = BASE_DIR / "outputs"
-VOICES_DIR = BASE_DIR / "voices"
+DATA_DIR = Path(os.getenv("VOCALPULSE_DATA_DIR") or BASE_DIR)
+OUTPUTS_DIR = DATA_DIR / "outputs"
+VOICES_DIR = DATA_DIR / "voices"
 SAMPLES_DIR = VOICES_DIR / "samples"
 OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
 SAMPLES_DIR.mkdir(parents=True, exist_ok=True)
@@ -37,6 +39,7 @@ SAMPLES_DIR.mkdir(parents=True, exist_ok=True)
 HISTORY_FILE = OUTPUTS_DIR / "history.json"
 CUSTOM_VOICES_FILE = VOICES_DIR / "custom_voices.json"
 DIST_DIR = BASE_DIR / "frontend" / "dist"
+auth_manager = CloudAuthManager(DATA_DIR)
 
 CURATED_PERSONAS = {
     "hi-IN-MadhurNeural": ("Madhur (Hindi)", "Warm, natural Hindi male • Narration & Stories"),
@@ -228,7 +231,7 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="VocalPulse AI — Human Voice Studio", version="2.2.0", lifespan=lifespan)
+app = FastAPI(title="VocalPulse AI — Human Voice Studio", version="2.3.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -237,6 +240,22 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.include_router(build_auth_router(auth_manager))
+
+
+def resolve_user_storage(request: Optional[Request]) -> Tuple[Path, Path, Path, Path, Path, str]:
+    """Return user-scoped (outputs_dir, voices_dir, samples_dir, history_file, custom_voices_file, user_id)."""
+    user = auth_manager.get_user_from_request(request) if request is not None else None
+    if not user:
+        return OUTPUTS_DIR, VOICES_DIR, SAMPLES_DIR, HISTORY_FILE, CUSTOM_VOICES_FILE, "guest"
+    uid = os.path.basename(user["id"])
+    u_root = DATA_DIR / "users" / uid
+    u_out = u_root / "outputs"
+    u_voices = u_root / "voices"
+    u_samples = u_voices / "samples"
+    u_out.mkdir(parents=True, exist_ok=True)
+    u_samples.mkdir(parents=True, exist_ok=True)
+    return u_out, u_voices, u_samples, u_out / "history.json", u_voices / "custom_voices.json", uid
 
 
 class GenerateRequest(BaseModel):
@@ -301,10 +320,11 @@ def save_json(path: Path, data: list) -> None:
     path.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
-def get_voice_profile(voice_id: str) -> Optional[dict]:
+def get_voice_profile(voice_id: str, custom_voices_file: Optional[Path] = None) -> Optional[dict]:
     if voice_id in PRESET_HINDI_BY_ID:
         return PRESET_HINDI_BY_ID[voice_id]
-    for item in load_json(CUSTOM_VOICES_FILE):
+    target = custom_voices_file or CUSTOM_VOICES_FILE
+    for item in load_json(target):
         if item.get("id") == voice_id:
             return item
     return None
@@ -324,7 +344,11 @@ def detect_script(text: str) -> str:
 
 
 def resolve_safe_edge_params(
-    text: str, voice_id: str, rate: int, pitch: int
+    text: str,
+    voice_id: str,
+    rate: int,
+    pitch: int,
+    custom_voices_file: Optional[Path] = None,
 ) -> Tuple[str, int, int, Optional[dict], str]:
     """
     Resolve profile + prevent Edge TTS failures:
@@ -332,7 +356,7 @@ def resolve_safe_edge_params(
     - Auto-routes Urdu/Arabic script to Urdu Neural voice.
     - Prevents 1006 ConnectionClosedBeforeAudio by keeping SSML pitch=0 on Multilingual/Expressive voices.
     """
-    profile = get_voice_profile(voice_id)
+    profile = get_voice_profile(voice_id, custom_voices_file=custom_voices_file)
     base_voice = profile["baseVoice"] if profile else voice_id
     eff_rate = max(-50, min(75, (int(profile.get("rate", 0)) if profile else 0) + rate))
     eff_pitch = max(-30, min(30, (int(profile.get("pitch", 0)) if profile else 0) + pitch))
@@ -432,9 +456,10 @@ async def synthesize_with_profile(
     rate: int = 0,
     pitch: int = 0,
     volume: int = 0,
+    custom_voices_file: Optional[Path] = None,
 ) -> str:
     base_voice, eff_rate, eff_pitch, profile, label = resolve_safe_edge_params(
-        text, voice_id, rate, pitch
+        text, voice_id, rate, pitch, custom_voices_file=custom_voices_file
     )
 
     chunks = split_into_fast_chunks(text)
@@ -551,9 +576,10 @@ def download_portable_app():
 
 
 @app.get("/api/voices")
-async def list_voices():
+async def list_voices(request: Request):
     neural = await ensure_voices_loaded()
-    custom_raw = load_json(CUSTOM_VOICES_FILE)
+    _, _, _, _, custom_file, _ = resolve_user_storage(request)
+    custom_raw = load_json(custom_file)
     custom_items = [
         {
             "id": c["id"],
@@ -583,6 +609,7 @@ async def list_voices():
 
 @app.get("/api/stream")
 async def stream_speech(
+    request: Request,
     text: str = Query(..., min_length=1, max_length=8000),
     voice: str = Query("en-US-AndrewMultilingualNeural"),
     rate: int = Query(0, ge=-50, le=75),
@@ -590,10 +617,11 @@ async def stream_speech(
     volume: int = Query(0, ge=-50, le=50),
     id: Optional[str] = Query(None),
 ):
-    cache_key = make_cache_key(text, voice, rate, pitch, volume)
+    out_dir, _, _, history_file, custom_file, uid = resolve_user_storage(request)
+    cache_key = f"{uid}:{make_cache_key(text, voice, rate, pitch, volume)}"
     cached_filename = _cache_index.get(cache_key)
     if cached_filename:
-        cached_path = OUTPUTS_DIR / cached_filename
+        cached_path = out_dir / cached_filename
         if cached_path.exists():
             def cached_iter():
                 with cached_path.open("rb") as f:
@@ -610,12 +638,12 @@ async def stream_speech(
             )
 
     base_voice, eff_rate, eff_pitch, _profile, voice_label = resolve_safe_edge_params(
-        text, voice, rate, pitch
+        text, voice, rate, pitch, custom_voices_file=custom_file
     )
 
     file_id = (id or uuid.uuid4().hex[:12])[:16]
     filename = f"voice_{file_id}.mp3"
-    out_path = OUTPUTS_DIR / filename
+    out_path = out_dir / filename
 
     async def audio_generator():
         collected = bytearray()
@@ -665,10 +693,10 @@ async def stream_speech(
                 "createdAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                 "sizeBytes": len(collected),
             }
-            history = load_json(HISTORY_FILE)
+            history = load_json(history_file)
             if not any(h.get("id") == file_id for h in history):
                 history.insert(0, entry)
-                save_json(HISTORY_FILE, history[:80])
+                save_json(history_file, history[:80])
 
     return StreamingResponse(
         audio_generator(),
@@ -679,15 +707,17 @@ async def stream_speech(
 
 @app.post("/api/clone-voice")
 async def clone_voice(
+    request: Request,
     name: str = Form(...),
     accent: str = Form("Indian English"),
     genderOverride: str = Form("Auto"),
     notes: str = Form(""),
     sample: UploadFile = File(...),
 ):
+    _, _, samples_dir, _, custom_file, _ = resolve_user_storage(request)
     voice_id = f"clone_{uuid.uuid4().hex[:10]}"
     ext = Path(sample.filename or "sample.webm").suffix or ".webm"
-    sample_path = SAMPLES_DIR / f"{voice_id}{ext}"
+    sample_path = samples_dir / f"{voice_id}{ext}"
 
     content = await sample.read()
     if len(content) < 2000:
@@ -722,14 +752,15 @@ async def clone_voice(
         "createdAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     }
 
-    custom_list = load_json(CUSTOM_VOICES_FILE)
+    custom_list = load_json(custom_file)
     custom_list.insert(0, custom_entry)
-    save_json(CUSTOM_VOICES_FILE, custom_list)
+    save_json(custom_file, custom_list)
     return custom_entry
 
 
 @app.post("/api/design-voice")
-async def design_voice(req: VoiceDesignRequest):
+async def design_voice(req: VoiceDesignRequest, request: Request):
+    out_dir, _, _, _, custom_file, _ = resolve_user_storage(request)
     base_voice, params = design_voice_params(
         prompt=req.prompt,
         gender=req.gender,
@@ -745,8 +776,8 @@ async def design_voice(req: VoiceDesignRequest):
 
     preview_id = uuid.uuid4().hex[:10]
     preview_filename = f"design_preview_{preview_id}.mp3"
-    preview_path = OUTPUTS_DIR / preview_filename
-    raw_tmp = OUTPUTS_DIR / f"_raw_{preview_id}.mp3"
+    preview_path = out_dir / preview_filename
+    raw_tmp = out_dir / f"_raw_{preview_id}.mp3"
 
     sample_text = (
         req.sampleText.strip()
@@ -786,9 +817,9 @@ async def design_voice(req: VoiceDesignRequest):
             "prompt": req.prompt,
             "createdAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         }
-        custom_list = load_json(CUSTOM_VOICES_FILE)
+        custom_list = load_json(custom_file)
         custom_list.insert(0, saved_voice)
-        save_json(CUSTOM_VOICES_FILE, custom_list)
+        save_json(custom_file, custom_list)
 
     return {
         "audioUrl": f"/api/audio/{preview_filename}",
@@ -799,36 +830,38 @@ async def design_voice(req: VoiceDesignRequest):
 
 
 @app.delete("/api/custom-voices/{voice_id}")
-def delete_custom_voice(voice_id: str):
-    items = load_json(CUSTOM_VOICES_FILE)
+def delete_custom_voice(voice_id: str, request: Request):
+    _, _, samples_dir, _, custom_file, _ = resolve_user_storage(request)
+    items = load_json(custom_file)
     remaining = []
     for item in items:
         if item.get("id") == voice_id:
             sf = item.get("sampleFile")
             if sf:
-                sp = SAMPLES_DIR / os.path.basename(sf)
+                sp = samples_dir / os.path.basename(sf)
                 if sp.exists():
                     sp.unlink(missing_ok=True)
         else:
             remaining.append(item)
-    save_json(CUSTOM_VOICES_FILE, remaining)
+    save_json(custom_file, remaining)
     return {"ok": True}
 
 
 @app.post("/api/generate")
-async def generate_speech(req: GenerateRequest):
+async def generate_speech(req: GenerateRequest, request: Request):
     t0 = time.perf_counter()
-    cache_key = make_cache_key(req.text, req.voice, req.rate, req.pitch, req.volume)
+    out_dir, _, _, history_file, custom_file, uid = resolve_user_storage(request)
+    cache_key = f"{uid}:{make_cache_key(req.text, req.voice, req.rate, req.pitch, req.volume)}"
     cached_filename = _cache_index.get(cache_key)
-    if cached_filename and (OUTPUTS_DIR / cached_filename).exists():
-        history = load_json(HISTORY_FILE)
+    if cached_filename and (out_dir / cached_filename).exists():
+        history = load_json(history_file)
         for h in history:
             if h.get("filename") == cached_filename:
                 return {**h, "cached": True, "latencyMs": round((time.perf_counter() - t0) * 1000)}
 
     file_id = uuid.uuid4().hex[:12]
     filename = f"voice_{file_id}.mp3"
-    out_path = OUTPUTS_DIR / filename
+    out_path = out_dir / filename
 
     try:
         voice_label = await synthesize_with_profile(
@@ -838,6 +871,7 @@ async def generate_speech(req: GenerateRequest):
             rate=req.rate,
             pitch=req.pitch,
             volume=req.volume,
+            custom_voices_file=custom_file,
         )
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Voice synthesis failed: {exc}")
@@ -863,20 +897,21 @@ async def generate_speech(req: GenerateRequest):
         "createdAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "sizeBytes": out_path.stat().st_size,
     }
-    history = load_json(HISTORY_FILE)
+    history = load_json(history_file)
     history.insert(0, entry)
-    save_json(HISTORY_FILE, history[:80])
+    save_json(history_file, history[:80])
     return entry
 
 
 @app.post("/api/generate-dialogue")
-async def generate_dialogue(req: DialogueRequest):
+async def generate_dialogue(req: DialogueRequest, request: Request):
     t0 = time.perf_counter()
+    out_dir, _, _, history_file, custom_file, _ = resolve_user_storage(request)
     file_id = uuid.uuid4().hex[:12]
     filename = f"dialogue_{file_id}.mp3"
-    out_path = OUTPUTS_DIR / filename
+    out_path = out_dir / filename
 
-    part_paths = [OUTPUTS_DIR / f"_tmp_{file_id}_{idx}.mp3" for idx in range(len(req.lines))]
+    part_paths = [out_dir / f"_tmp_{file_id}_{idx}.mp3" for idx in range(len(req.lines))]
     try:
         await asyncio.gather(
             *[
@@ -886,6 +921,7 @@ async def generate_dialogue(req: DialogueRequest):
                     out_path=part_paths[idx],
                     rate=line.rate,
                     pitch=line.pitch,
+                    custom_voices_file=custom_file,
                 )
                 for idx, line in enumerate(req.lines)
             ]
@@ -915,38 +951,51 @@ async def generate_dialogue(req: DialogueRequest):
         "createdAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "sizeBytes": out_path.stat().st_size,
     }
-    history = load_json(HISTORY_FILE)
+    history = load_json(history_file)
     history.insert(0, entry)
-    save_json(HISTORY_FILE, history[:80])
+    save_json(history_file, history[:80])
     return entry
 
 
 @app.get("/api/audio/{filename}")
-def get_audio(filename: str):
+def get_audio(filename: str, request: Request):
     safe_name = os.path.basename(filename)
-    path = OUTPUTS_DIR / safe_name
+    out_dir, _, _, _, _, _ = resolve_user_storage(request)
+    path = out_dir / safe_name
+    if not path.exists():
+        # Check user folders when <audio src> plays without custom headers, or guest folder
+        users_root = DATA_DIR / "users"
+        if users_root.exists():
+            for match in users_root.glob(f"*/outputs/{safe_name}"):
+                if match.is_file():
+                    path = match
+                    break
+        if not path.exists():
+            path = OUTPUTS_DIR / safe_name
     if not path.exists():
         raise HTTPException(status_code=404, detail="Audio file not found")
     return FileResponse(path, media_type="audio/mpeg", filename=safe_name)
 
 
 @app.get("/api/history")
-def get_history():
-    return {"items": load_json(HISTORY_FILE)}
+def get_history(request: Request):
+    _, _, _, history_file, _, _ = resolve_user_storage(request)
+    return {"items": load_json(history_file)}
 
 
 @app.delete("/api/history/{item_id}")
-def delete_history_item(item_id: str):
-    history = load_json(HISTORY_FILE)
+def delete_history_item(item_id: str, request: Request):
+    out_dir, _, _, history_file, _, _ = resolve_user_storage(request)
+    history = load_json(history_file)
     remaining = []
     for item in history:
         if item.get("id") == item_id:
-            audio_path = OUTPUTS_DIR / os.path.basename(item.get("filename", ""))
+            audio_path = out_dir / os.path.basename(item.get("filename", ""))
             if audio_path.exists():
                 audio_path.unlink(missing_ok=True)
         else:
             remaining.append(item)
-    save_json(HISTORY_FILE, remaining)
+    save_json(history_file, remaining)
     return {"ok": True}
 
 

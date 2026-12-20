@@ -9,6 +9,8 @@ import {
   Laptop,
   Library,
   Loader2,
+  LogIn,
+  LogOut,
   MessageSquareText,
   Mic,
   Pause,
@@ -19,6 +21,7 @@ import {
   Square,
   Trash2,
   Upload,
+  User,
   Volume2,
   Wand2,
   X,
@@ -66,6 +69,16 @@ interface BeforeInstallPromptEvent extends Event {
 }
 
 const SERVER_URL_KEY = 'vocalpulse_server_url';
+const AUTH_TOKEN_KEY = 'vocalpulse_auth_token';
+const DEFAULT_CLOUD_URL = (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_CLOUD_API_URL || '';
+
+interface AuthUser {
+  id: string;
+  email: string;
+  name: string;
+  picture?: string;
+  provider?: string;
+}
 
 function getInitialServerUrl(): string {
   try {
@@ -74,7 +87,15 @@ function getInitialServerUrl(): string {
   } catch {
     // ignore
   }
-  return '';
+  return DEFAULT_CLOUD_URL;
+}
+
+function getInitialAuthToken(): string {
+  try {
+    return localStorage.getItem(AUTH_TOKEN_KEY) || '';
+  } catch {
+    return '';
+  }
 }
 
 const SCRIPT_PRESETS = [
@@ -148,13 +169,19 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  // App Download / Install Modal state
+  // App Download / Cloud / Google Auth Modal state
   const [showGetApp, setShowGetApp] = useState(false);
+  const [showAuthModal, setShowAuthModal] = useState(false);
   const [serverUrl, setServerUrl] = useState<string>(getInitialServerUrl);
   const [standaloneMode, setStandaloneMode] = useState<boolean>(() => isNativeCapacitor() && !getInitialServerUrl());
   const [networkInfo, setNetworkInfo] = useState<NetworkInfo | null>(null);
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
+  const [authToken, setAuthToken] = useState<string>(getInitialAuthToken);
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [googleConfigured, setGoogleConfigured] = useState<boolean>(false);
+  const [authPolling, setAuthPolling] = useState<boolean>(false);
+  const pollTimerRef = useRef<number | null>(null);
 
   // Voice Cloning state
   const [cloneName, setCloneName] = useState('My Custom Voice');
@@ -214,9 +241,14 @@ export function App() {
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
 
-  const apiUrl = (path: string) => {
-    const base = serverUrl.trim().replace(/\/+$/, '');
+  const apiUrl = (path: string, overrideBase?: string) => {
+    const base = (overrideBase ?? serverUrl).trim().replace(/\/+$/, '');
     return base ? `${base}${path}` : path;
+  };
+
+  const authHeaders = (extra?: Record<string, string>, tokenOverride?: string): Record<string, string> => {
+    const tok = (tokenOverride ?? authToken).trim();
+    return tok ? { ...extra, Authorization: `Bearer ${tok}` } : { ...extra };
   };
 
   const resolveAudioUrl = (audioUrl: string) =>
@@ -230,7 +262,35 @@ export function App() {
     return standaloneMode && !activeUrl;
   };
 
-  const refreshData = async (overrideUrl?: string) => {
+  const syncAuthStatus = async (overrideUrl?: string, tokenOverride?: string) => {
+    const activeUrl = (overrideUrl ?? serverUrl).trim();
+    if (isNativeCapacitor() && !activeUrl) {
+      setGoogleConfigured(false);
+      return;
+    }
+    try {
+      const cfg = await fetch(apiUrl('/api/auth/config', activeUrl)).then((r) => r.json());
+      setGoogleConfigured(Boolean(cfg.googleConfigured));
+      const tok = (tokenOverride ?? authToken).trim();
+      if (tok) {
+        const meRes = await fetch(apiUrl('/api/auth/me', activeUrl), {
+          headers: authHeaders(undefined, tok),
+        });
+        if (meRes.ok) {
+          const me = await meRes.json();
+          setAuthUser(me.user || null);
+        } else {
+          setAuthUser(null);
+        }
+      } else {
+        setAuthUser(null);
+      }
+    } catch {
+      // Cloud server unreachable right now
+    }
+  };
+
+  const refreshData = async (overrideUrl?: string, tokenOverride?: string) => {
     const activeUrl = (overrideUrl ?? serverUrl).trim().replace(/\/+$/, '');
     const mkUrl = (p: string) => (activeUrl ? `${activeUrl}${p}` : p);
 
@@ -247,9 +307,10 @@ export function App() {
     try {
       const controller = new AbortController();
       const timer = window.setTimeout(() => controller.abort(), 3200);
+      const headers = authHeaders(undefined, tokenOverride);
       const [vData, hData] = await Promise.all([
-        fetch(mkUrl('/api/voices'), { signal: controller.signal }).then((r) => r.json()),
-        fetch(mkUrl('/api/history'), { signal: controller.signal }).then((r) => r.json()),
+        fetch(mkUrl('/api/voices'), { signal: controller.signal, headers }).then((r) => r.json()),
+        fetch(mkUrl('/api/history'), { signal: controller.signal, headers }).then((r) => r.json()),
       ]);
       window.clearTimeout(timer);
       setStandaloneMode(false);
@@ -259,6 +320,7 @@ export function App() {
         setHistory(hData.items);
         if (!activeTrack && hData.items.length > 0) setActiveTrack(hData.items[0]);
       }
+      await syncAuthStatus(activeUrl, tokenOverride);
     } catch {
       // Seamless automatic switch to On-Device Standalone mode when server is unreachable
       setStandaloneMode(true);
@@ -268,13 +330,26 @@ export function App() {
       setHistory(hItems);
       if (!activeTrack && hItems.length > 0) setActiveTrack(hItems[0]);
       if (activeUrl) {
-        throw new Error(`Server ${activeUrl} unreachable — switched to On-Device Mode.`);
+        throw new Error(`Cloud server ${activeUrl} unreachable — switched to On-Device Mode.`);
       }
     }
   };
 
   useEffect(() => {
-    refreshData()
+    const params = new URLSearchParams(window.location.search);
+    const urlTok = params.get('auth_token');
+    let initialTok = authToken;
+    if (urlTok) {
+      initialTok = urlTok;
+      setAuthToken(urlTok);
+      localStorage.setItem(AUTH_TOKEN_KEY, urlTok);
+      params.delete('auth_token');
+      const clean = `${window.location.pathname}${params.toString() ? '?' + params.toString() : ''}`;
+      window.history.replaceState({}, '', clean);
+      setNotice('Signed in with Google!');
+    }
+
+    refreshData(undefined, initialTok)
       .catch(() => {})
       .finally(() => setLoadingVoices(false));
 
@@ -285,12 +360,36 @@ export function App() {
         .catch(() => {});
     }
 
+    const capApp = (window as unknown as {
+      Capacitor?: { Plugins?: { App?: { addListener?: (ev: string, fn: (d: { url?: string }) => void) => void } } };
+    }).Capacitor?.Plugins?.App;
+    capApp?.addListener?.('appUrlOpen', (data) => {
+      if (!data?.url) return;
+      try {
+        const parsed = new URL(data.url);
+        const tok = parsed.searchParams.get('token');
+        if (tok) {
+          setAuthToken(tok);
+          localStorage.setItem(AUTH_TOKEN_KEY, tok);
+          setAuthPolling(false);
+          setShowAuthModal(false);
+          refreshData(undefined, tok);
+          setNotice('Signed in with Google!');
+        }
+      } catch {
+        // ignore malformed deep links
+      }
+    });
+
     const onInstallPrompt = (e: Event) => {
       e.preventDefault();
       setInstallPrompt(e as BeforeInstallPromptEvent);
     };
     window.addEventListener('beforeinstallprompt', onInstallPrompt);
-    return () => window.removeEventListener('beforeinstallprompt', onInstallPrompt);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onInstallPrompt);
+      if (pollTimerRef.current) window.clearInterval(pollTimerRef.current);
+    };
   }, []);
 
   useEffect(() => {
@@ -380,7 +479,7 @@ export function App() {
 
       const res = await fetch(apiUrl('/api/generate'), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           text: targetText,
           voice: targetVoice,
@@ -577,7 +676,11 @@ export function App() {
       fd.append('notes', cloneNotes);
       fd.append('sample', cloneFile);
 
-      const res = await fetch(apiUrl('/api/clone-voice'), { method: 'POST', body: fd });
+      const res = await fetch(apiUrl('/api/clone-voice'), {
+        method: 'POST',
+        headers: authHeaders(),
+        body: fd,
+      });
       if (!res.ok) {
         const errBody = await res.json().catch(() => ({}));
         throw new Error(errBody.detail || 'Voice cloning failed');
@@ -632,7 +735,7 @@ export function App() {
 
       const res = await fetch(apiUrl('/api/design-voice'), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           name: designName,
           prompt: designPrompt,
@@ -686,7 +789,7 @@ export function App() {
       await refreshData();
       return;
     }
-    await fetch(apiUrl(`/api/custom-voices/${id}`), { method: 'DELETE' });
+    await fetch(apiUrl(`/api/custom-voices/${id}`), { method: 'DELETE', headers: authHeaders() });
     await refreshData();
   };
 
@@ -717,7 +820,7 @@ export function App() {
 
       const res = await fetch(apiUrl('/api/generate-dialogue'), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           title: 'Dialogue',
           lines: valid.map((l) => ({
@@ -752,7 +855,7 @@ export function App() {
       setHistory((prev) => prev.filter((item) => item.id !== id));
       return;
     }
-    await fetch(apiUrl(`/api/history/${id}`), { method: 'DELETE' });
+    await fetch(apiUrl(`/api/history/${id}`), { method: 'DELETE', headers: authHeaders() });
     setHistory((prev) => prev.filter((item) => item.id !== id));
   };
 
@@ -815,6 +918,61 @@ export function App() {
     if (res.outcome === 'accepted') setInstallPrompt(null);
   };
 
+  const startGoogleSignIn = () => {
+    setError(null);
+    const activeUrl = serverUrl.trim();
+    if (isNativeCapacitor() && !activeUrl) {
+      setShowAuthModal(true);
+      setError('Enter your Cloud Server URL first to use Google Sign-In across devices.');
+      return;
+    }
+    if (!googleConfigured) {
+      setShowAuthModal(true);
+      return;
+    }
+    if (!isNativeCapacitor() && !activeUrl) {
+      window.location.href = apiUrl('/api/auth/google/login?mode=web&return_to=/');
+      return;
+    }
+    const challenge = Math.random().toString(36).slice(2) + Date.now().toString(36);
+    const loginUrl = apiUrl(`/api/auth/google/login?mode=app&challenge=${encodeURIComponent(challenge)}`);
+    window.open(loginUrl, '_blank');
+    setAuthPolling(true);
+    if (pollTimerRef.current) window.clearInterval(pollTimerRef.current);
+    const started = Date.now();
+    pollTimerRef.current = window.setInterval(async () => {
+      if (Date.now() - started > 180000) {
+        if (pollTimerRef.current) window.clearInterval(pollTimerRef.current);
+        setAuthPolling(false);
+        return;
+      }
+      try {
+        const res = await fetch(apiUrl(`/api/auth/google/poll?challenge=${encodeURIComponent(challenge)}`));
+        const data = await res.json();
+        if (data.status === 'complete' && data.token) {
+          if (pollTimerRef.current) window.clearInterval(pollTimerRef.current);
+          setAuthPolling(false);
+          setAuthToken(data.token);
+          setAuthUser(data.user || null);
+          localStorage.setItem(AUTH_TOKEN_KEY, data.token);
+          setShowAuthModal(false);
+          await refreshData(undefined, data.token);
+          setNotice(`Signed in as ${data.user?.email || 'Google user'}!`);
+        }
+      } catch {
+        // continue polling
+      }
+    }, 1500);
+  };
+
+  const handleSignOut = () => {
+    setAuthToken('');
+    setAuthUser(null);
+    localStorage.removeItem(AUTH_TOKEN_KEY);
+    setNotice('Signed out.');
+    refreshData(undefined, '').catch(() => {});
+  };
+
   const copyMobileUrl = () => {
     if (!networkInfo?.mobileUrl) return;
     navigator.clipboard.writeText(networkInfo.mobileUrl).then(() => {
@@ -842,9 +1000,19 @@ export function App() {
           </div>
           <strong style={{ fontSize: 14 }}>VocalPulse AI</strong>
         </div>
-        <button className="vs-btn" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => setShowGetApp(true)}>
-          <Download size={13} /> Get App
-        </button>
+        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+          <button
+            className="vs-btn"
+            style={{ padding: '6px 10px', fontSize: 12 }}
+            onClick={() => setShowAuthModal(true)}
+          >
+            {authUser ? <User size={13} color="#34d399" /> : <LogIn size={13} />}
+            {authUser ? authUser.name.split(' ')[0] : 'Google'}
+          </button>
+          <button className="vs-btn" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => setShowGetApp(true)}>
+            <Download size={13} /> App
+          </button>
+        </div>
       </header>
 
       {/* Desktop Sidebar */}
@@ -890,12 +1058,32 @@ export function App() {
         </button>
 
         <div style={{ marginTop: 'auto', display: 'flex', flexDirection: 'column', gap: 8 }}>
+          {authUser ? (
+            <button
+              className="vs-btn"
+              style={{ width: '100%', justifyContent: 'space-between', padding: '8px 10px' }}
+              onClick={() => setShowAuthModal(true)}
+            >
+              <span style={{ display: 'flex', alignItems: 'center', gap: 8, overflow: 'hidden' }}>
+                <User size={14} color="#34d399" />
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 12 }}>
+                  {authUser.name}
+                </span>
+              </span>
+              <span style={{ fontSize: 10.5, color: '#34d399' }}>Cloud</span>
+            </button>
+          ) : (
+            <button className="vs-btn" style={{ width: '100%' }} onClick={startGoogleSignIn}>
+              <LogIn size={15} color="#38bdf8" />
+              <span>Google Sign-Up / In</span>
+            </button>
+          )}
           <button className="vs-btn vs-btn-primary" style={{ width: '100%' }} onClick={() => setShowGetApp(true)}>
             <Download size={15} />
-            <span>Install / Download</span>
+            <span>Install / Cloud</span>
           </button>
           <div style={{ fontSize: 11, color: '#71717a', padding: '4px 6px', lineHeight: 1.45 }}>
-            <div>Hindi & Multilingual Ready</div>
+            <div>{standaloneMode ? 'Mode: On-Device' : 'Mode: Cloud Server'}</div>
             <div>Custom Voices: {customVoices.length}</div>
           </div>
         </div>
@@ -1614,6 +1802,101 @@ export function App() {
           <span>History</span>
         </button>
       </nav>
+
+      {/* Google Sign-Up / Account & Cloud Modal */}
+      {showAuthModal && (
+        <div className="vs-modal-backdrop" onClick={() => setShowAuthModal(false)}>
+          <div className="vs-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Google Account and Cloud Server">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <User size={19} color="#38bdf8" />
+                <h2 style={{ margin: 0, fontSize: 18, fontWeight: 800 }}>Google Account & Cloud Server</h2>
+              </div>
+              <button className="vs-btn" style={{ padding: '6px 9px' }} onClick={() => setShowAuthModal(false)} aria-label="Close">
+                <X size={15} />
+              </button>
+            </div>
+
+            {authUser ? (
+              <div className="vs-card" style={{ background: '#18181b', padding: 16, display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                  {authUser.picture ? (
+                    <img src={authUser.picture} alt="" style={{ width: 42, height: 42, borderRadius: 999 }} />
+                  ) : (
+                    <div className="vs-logo-mark" style={{ width: 42, height: 42 }}>
+                      <User size={18} />
+                    </div>
+                  )}
+                  <div>
+                    <div style={{ fontWeight: 800, fontSize: 15 }}>{authUser.name}</div>
+                    <div style={{ fontSize: 12.5, color: '#a1a1aa' }}>{authUser.email}</div>
+                  </div>
+                </div>
+                <div style={{ fontSize: 12, color: '#34d399' }}>
+                  Synced to Cloud Server — your cloned voices & MP3 history follow your Google account.
+                </div>
+                <button className="vs-btn" onClick={handleSignOut} style={{ color: '#f87171', alignSelf: 'flex-start' }}>
+                  <LogOut size={14} /> Sign Out
+                </button>
+              </div>
+            ) : (
+              <div className="vs-card" style={{ background: '#18181b', padding: 16, display: 'flex', flexDirection: 'column', gap: 12 }}>
+                <div style={{ fontSize: 13, color: '#d4d4d8', lineHeight: 1.5 }}>
+                  Sign up or sign in with Google to save your custom cloned voices and MP3 history on the VocalPulse AI Cloud Server across phone & laptop.
+                </div>
+                <div style={{ fontSize: 12, color: '#a1a1aa' }}>
+                  Cloud Server URL (e.g. <code>https://vocalpulse-ai.onrender.com</code>):
+                </div>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <input
+                    className="vs-input"
+                    style={{ flex: 1, minWidth: 200 }}
+                    placeholder="https://your-app.onrender.com"
+                    value={serverUrl}
+                    onChange={(e) => setServerUrl(e.target.value)}
+                  />
+                  <button
+                    className="vs-btn"
+                    onClick={() => {
+                      const nextUrl = serverUrl.trim();
+                      localStorage.setItem(SERVER_URL_KEY, nextUrl);
+                      setError(null);
+                      refreshData(nextUrl)
+                        .then(() => setNotice(nextUrl ? `Connected to ${nextUrl}` : 'Switched to On-Device Mode'))
+                        .catch((err) => setError(err instanceof Error ? err.message : 'Connection failed'));
+                    }}
+                  >
+                    Connect
+                  </button>
+                </div>
+
+                {googleConfigured ? (
+                  <button className="vs-btn vs-btn-primary" disabled={authPolling} onClick={startGoogleSignIn}>
+                    {authPolling ? <Loader2 size={15} className="spin" /> : <LogIn size={15} />}
+                    {authPolling ? 'Waiting for Google Sign-In in browser...' : 'Continue with Google'}
+                  </button>
+                ) : (
+                  <div style={{ fontSize: 12, color: '#fbbf24', lineHeight: 1.55, background: 'rgba(251,191,36,0.1)', padding: 10, borderRadius: 8 }}>
+                    <strong>Cloud setup needed:</strong> Deploy your repo to Render (free) and set{' '}
+                    <code>GOOGLE_CLIENT_ID</code> + <code>GOOGLE_CLIENT_SECRET</code> in Environment Variables to activate live Google Sign-In.
+                    <div style={{ marginTop: 8 }}>
+                      <a
+                        className="vs-btn vs-btn-primary"
+                        href="https://render.com/deploy?repo=https://github.com/huzaib0/vocalpulse-ai"
+                        target="_blank"
+                        rel="noreferrer"
+                        style={{ textDecoration: 'none', display: 'inline-flex' }}
+                      >
+                        Deploy Free Cloud Server on Render
+                      </a>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Install / Download App Modal for Laptop & Mobile */}
       {showGetApp && (
