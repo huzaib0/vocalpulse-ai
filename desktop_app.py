@@ -39,7 +39,7 @@ from PyQt6.QtWidgets import (
 
 # Ensure PyInstaller bundle & local runs resolve paths cleanly
 if getattr(sys, "frozen", False):
-    APP_DATA_DIR = Path(sys.executable).resolve().parent / "voxcraft_data"
+    APP_DATA_DIR = Path(sys.executable).resolve().parent / "vocalpulse_data"
     BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
 else:
     APP_DATA_DIR = Path(__file__).resolve().parent
@@ -216,7 +216,7 @@ QLabel#SectionTitle {
 class VoxCraftDesktopApp(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("VoxCraft AI — Human Voice Studio (Desktop App)")
+        self.setWindowTitle("VocalPulse AI — Human Voice Studio (Desktop App)")
         self.resize(1160, 760)
         self.setMinimumSize(860, 600)
 
@@ -263,7 +263,7 @@ class VoxCraftDesktopApp(QMainWindow):
         sb_layout.setContentsMargins(14, 18, 14, 16)
         sb_layout.setSpacing(6)
 
-        logo = QLabel("VoxCraft AI")
+        logo = QLabel("VocalPulse AI")
         logo.setStyleSheet("font-size: 18px; font-weight: 900; color: #38bdf8;")
         sub = QLabel("Desktop Voice Studio")
         sub.setObjectName("Muted")
@@ -930,7 +930,7 @@ class VoxCraftDesktopApp(QMainWindow):
     def _on_gen_failed(self, err: str):
         self.gen_btn.setEnabled(True)
         self.status_lbl.setText("Generation error")
-        QMessageBox.warning(self, "VoxCraft AI", f"Could not generate voice:\n{err}")
+        QMessageBox.warning(self, "VocalPulse AI", f"Could not generate voice:\n{err}")
 
     def _play_file(self, path: Path, title: str, subtitle: str):
         if not path.exists():

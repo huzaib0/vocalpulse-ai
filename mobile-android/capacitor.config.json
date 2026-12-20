@@ -1,6 +1,6 @@
 {
-  "appId": "com.voxcraft.voicestudio",
-  "appName": "VoxCraft AI",
+  "appId": "com.vocalpulse.voicestudio",
+  "appName": "VocalPulse AI",
   "webDir": "../frontend/dist",
   "server": {
     "androidScheme": "http",

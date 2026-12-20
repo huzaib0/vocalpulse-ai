@@ -723,7 +723,7 @@ export function App() {
           <div className="vs-logo-mark" style={{ width: 28, height: 28 }}>
             <AudioLines size={15} />
           </div>
-          <strong style={{ fontSize: 14 }}>VoxCraft AI</strong>
+          <strong style={{ fontSize: 14 }}>VocalPulse AI</strong>
         </div>
         <button className="vs-btn" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => setShowGetApp(true)}>
           <Download size={13} /> Get App
@@ -737,7 +737,7 @@ export function App() {
             <AudioLines size={18} />
           </div>
           <div>
-            <div style={{ fontWeight: 800, fontSize: 15 }}>VoxCraft AI</div>
+            <div style={{ fontWeight: 800, fontSize: 15 }}>VocalPulse AI</div>
             <div style={{ fontSize: 11, color: '#a1a1aa' }}>Mobile & Laptop Studio</div>
           </div>
         </div>
@@ -1501,11 +1501,11 @@ export function App() {
       {/* Install / Download App Modal for Laptop & Mobile */}
       {showGetApp && (
         <div className="vs-modal-backdrop" onClick={() => setShowGetApp(false)}>
-          <div className="vs-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Download and Install VoxCraft AI">
+          <div className="vs-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Download and Install VocalPulse AI">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                 <Download size={19} color="#38bdf8" />
-                <h2 style={{ margin: 0, fontSize: 18, fontWeight: 800 }}>Get VoxCraft AI (Mobile & Laptop)</h2>
+                <h2 style={{ margin: 0, fontSize: 18, fontWeight: 800 }}>Get VocalPulse AI (Mobile & Laptop)</h2>
               </div>
               <button className="vs-btn" style={{ padding: '6px 9px' }} onClick={() => setShowGetApp(false)} aria-label="Close">
                 <X size={15} />
@@ -1521,7 +1521,7 @@ export function App() {
                 </div>
                 <div style={{ fontSize: 12.5, color: '#d4d4d8', lineHeight: 1.55, marginBottom: 10 }}>
                   • <strong>Install directly as a Desktop App:</strong> Click the Install icon in Chrome/Edge's address bar (or button below).
-                  <br />• <strong>Portable App Download:</strong> Download the ZIP and double-click <code>Launch-VoxCraft.bat</code>.
+                  <br />• <strong>Portable App Download:</strong> Download the ZIP and double-click <code>Launch-VocalPulse.bat</code>.
                 </div>
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                   {installPrompt && (
@@ -1529,8 +1529,8 @@ export function App() {
                       <Download size={14} /> Install Desktop App
                     </button>
                   )}
-                  <a className="vs-btn vs-btn-primary" href={apiUrl('/api/download-app')} download="VoxCraft-AI-App.zip" style={{ textDecoration: 'none' }}>
-                    <Download size={14} /> Download VoxCraft-AI-App.zip
+                  <a className="vs-btn vs-btn-primary" href={apiUrl('/api/download-app')} download="VocalPulse-AI-App.zip" style={{ textDecoration: 'none' }}>
+                    <Download size={14} /> Download VocalPulse-AI-App.zip
                   </a>
                 </div>
               </div>

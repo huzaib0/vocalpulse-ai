@@ -228,7 +228,7 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="VoxCraft AI — Human Voice Studio", version="2.2.0", lifespan=lifespan)
+app = FastAPI(title="VocalPulse AI — Human Voice Studio", version="2.2.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -530,23 +530,23 @@ def network_info():
 
 @app.get("/api/download-app")
 def download_portable_app():
-    """Package VoxCraft AI into a downloadable ZIP for laptop backup/sharing."""
+    """Package VocalPulse AI into a downloadable ZIP for laptop backup/sharing."""
     mem = io.BytesIO()
     with zipfile.ZipFile(mem, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for rel in ("Launch-VoxCraft.bat", "requirements.txt", "README.md"):
+        for rel in ("Launch-VocalPulse.bat", "requirements.txt", "README.md"):
             p = BASE_DIR / rel
             if p.exists():
-                zf.write(p, f"VoxCraft-AI/{rel}")
+                zf.write(p, f"VocalPulse-AI/{rel}")
         for folder in (BASE_DIR / "backend", BASE_DIR / "frontend" / "dist"):
             if folder.exists():
                 for fpath in folder.rglob("*"):
                     if fpath.is_file() and "__pycache__" not in fpath.parts:
-                        zf.write(fpath, f"VoxCraft-AI/{fpath.relative_to(BASE_DIR)}")
+                        zf.write(fpath, f"VocalPulse-AI/{fpath.relative_to(BASE_DIR)}")
     mem.seek(0)
     return Response(
         content=mem.read(),
         media_type="application/zip",
-        headers={"Content-Disposition": "attachment; filename=VoxCraft-AI-App.zip"},
+        headers={"Content-Disposition": "attachment; filename=VocalPulse-AI-App.zip"},
     )
 
 

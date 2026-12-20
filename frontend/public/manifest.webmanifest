@@ -1,6 +1,6 @@
 {
-  "name": "VoxCraft AI — Human Voice Studio",
-  "short_name": "VoxCraft AI",
+  "name": "VocalPulse AI — Human Voice Studio",
+  "short_name": "VocalPulse",
   "description": "Realistic human voice generator, Hindi & multilingual TTS, voice cloning, and voice design for mobile and laptop.",
   "start_url": "/",
   "display": "standalone",
