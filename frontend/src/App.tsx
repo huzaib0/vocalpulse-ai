@@ -306,7 +306,7 @@ export function App() {
 
     try {
       const controller = new AbortController();
-      const timer = window.setTimeout(() => controller.abort(), 3200);
+      const timer = window.setTimeout(() => controller.abort(), 8000);
       const headers = authHeaders(undefined, tokenOverride);
       const [vData, hData] = await Promise.all([
         fetch(mkUrl('/api/voices'), { signal: controller.signal, headers }).then((r) => r.json()),
@@ -448,6 +448,7 @@ export function App() {
     const el = audioRef.current;
     if (!el) return;
     el.src = resolveAudioUrl(entry.audioUrl);
+    el.load();
     el.play().catch(() => {});
   };
 
@@ -988,6 +989,12 @@ export function App() {
         onPlay={() => setIsPlaying(true)}
         onPause={() => setIsPlaying(false)}
         onEnded={() => setIsPlaying(false)}
+        onError={(e) => {
+          setIsPlaying(false);
+          if (e.currentTarget.currentSrc && !e.currentTarget.currentSrc.endsWith('/')) {
+            setError('Audio playback could not start on this browser/device — tap Play or MP3 to listen.');
+          }
+        }}
         onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
         onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
       />

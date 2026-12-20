@@ -5,6 +5,8 @@ import android.content.ContentValues;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.MediaStore;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
@@ -145,9 +147,16 @@ public class VocalPulsePlugin extends Plugin {
         AtomicBoolean synthOk = new AtomicBoolean(false);
 
         final TextToSpeech[] holder = new TextToSpeech[1];
-        holder[0] = new TextToSpeech(getContext().getApplicationContext(), status -> {
-            initOk.set(status == TextToSpeech.SUCCESS);
-            initLatch.countDown();
+        Handler mainHandler = new Handler(Looper.getMainLooper());
+        mainHandler.post(() -> {
+            try {
+                holder[0] = new TextToSpeech(getContext().getApplicationContext(), status -> {
+                    initOk.set(status == TextToSpeech.SUCCESS);
+                    initLatch.countDown();
+                });
+            } catch (Exception e) {
+                initLatch.countDown();
+            }
         });
 
         try {
@@ -206,12 +215,19 @@ public class VocalPulsePlugin extends Plugin {
             }
             return bos.toByteArray();
         } finally {
-            try {
-                if (holder[0] != null) {
-                    holder[0].stop();
-                    holder[0].shutdown();
+            CountDownLatch shutdownLatch = new CountDownLatch(1);
+            mainHandler.post(() -> {
+                try {
+                    if (holder[0] != null) {
+                        holder[0].stop();
+                        holder[0].shutdown();
+                    }
+                } catch (Exception ignored) {
+                } finally {
+                    shutdownLatch.countDown();
                 }
-            } catch (Exception ignored) {}
+            });
+            try { shutdownLatch.await(2, TimeUnit.SECONDS); } catch (InterruptedException ignored) {}
             if (outFile.exists()) outFile.delete();
         }
     }

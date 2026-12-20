@@ -69,13 +69,34 @@ export function getNativePlugin(): {
     mimeType: string;
   }) => Promise<{ savedPath: string }>;
 } | null {
-  const cap = (window as unknown as { Capacitor?: { Plugins?: Record<string, unknown>; isNativePlatform?: () => boolean } }).Capacitor;
-  const plugin = cap?.Plugins?.VocalPulseNative as ReturnType<typeof getNativePlugin> | undefined;
-  return plugin || null;
+  const cap = (window as unknown as {
+    Capacitor?: {
+      Plugins?: Record<string, unknown>;
+      isNativePlatform?: () => boolean;
+      getPlatform?: () => string;
+      nativePromise?: <T>(pluginName: string, methodName: string, options?: Record<string, unknown>) => Promise<T>;
+    };
+  }).Capacitor;
+  if (!cap) return null;
+  const direct = cap.Plugins?.VocalPulseNative as ReturnType<typeof getNativePlugin> | undefined;
+  if (direct && typeof direct.synthesize === 'function') return direct;
+  if (typeof cap.nativePromise === 'function' && isNativeCapacitor()) {
+    return {
+      fetchVoices: () => cap.nativePromise!('VocalPulseNative', 'fetchVoices', {}),
+      synthesize: (opts) => cap.nativePromise!('VocalPulseNative', 'synthesize', opts as unknown as Record<string, unknown>),
+      saveAudioFile: (opts) => cap.nativePromise!('VocalPulseNative', 'saveAudioFile', opts as unknown as Record<string, unknown>),
+    };
+  }
+  return null;
 }
 
 export function isNativeCapacitor(): boolean {
-  const cap = (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean; getPlatform?: () => string } }).Capacitor;
+  const win = window as unknown as {
+    androidBridge?: unknown;
+    Capacitor?: { isNativePlatform?: () => boolean; getPlatform?: () => string };
+  };
+  const cap = win.Capacitor;
+  if (win.androidBridge) return true;
   if (!cap) return false;
   if (typeof cap.isNativePlatform === 'function') return Boolean(cap.isNativePlatform());
   const plat = cap.getPlatform?.();
@@ -244,6 +265,10 @@ export function bytesToBase64(bytes: Uint8Array): string {
 }
 
 export function base64ToBlobUrl(b64: string, mimeType = 'audio/mpeg'): string {
+  // Use data URI on native Android WebView so HTMLAudioElement always plays reliably without blob origin issues
+  if (isNativeCapacitor()) {
+    return `data:${mimeType};base64,${b64}`;
+  }
   const bytes = base64ToBytes(b64);
   const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
   const blob = new Blob([ab], { type: mimeType });
