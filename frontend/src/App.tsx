@@ -31,9 +31,12 @@ import {
 import {
   type CustomVoice,
   type HistoryEntry,
+  type QualityTier,
+  TTS_MODEL_TIERS,
   type VoiceInfo,
   getNativePlugin,
   getStandaloneHistory,
+  getStandaloneSessionUser,
   getStandaloneVoices,
   isNativeCapacitor,
   saveAudioTrackToDevice,
@@ -43,6 +46,9 @@ import {
   standaloneDesignVoice,
   standaloneGenerate,
   standaloneGenerateDialogue,
+  standaloneLogin,
+  standaloneLogout,
+  standaloneSignup,
 } from './standaloneEngine';
 
 interface DialogueLine {
@@ -164,6 +170,7 @@ export function App() {
   const [pitch, setPitch] = useState(0);
   const [volume, setVolume] = useState(0);
   const [fastStream, setFastStream] = useState(true);
+  const [qualityTier, setQualityTier] = useState<QualityTier>('high');
   const [latencyLabel, setLatencyLabel] = useState<string | null>(null);
   const [generating, setGenerating] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -179,6 +186,11 @@ export function App() {
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [authToken, setAuthToken] = useState<string>(getInitialAuthToken);
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [authMode, setAuthMode] = useState<'signup' | 'login'>('signup');
+  const [authName, setAuthName] = useState('');
+  const [authEmail, setAuthEmail] = useState('');
+  const [authPassword, setAuthPassword] = useState('');
+  const [authSubmitting, setAuthSubmitting] = useState(false);
   const [googleConfigured, setGoogleConfigured] = useState<boolean>(false);
   const [authPolling, setAuthPolling] = useState<boolean>(false);
   const pollTimerRef = useRef<number | null>(null);
@@ -296,6 +308,8 @@ export function App() {
 
     if (shouldUseStandalone(overrideUrl)) {
       setStandaloneMode(true);
+      const localU = getStandaloneSessionUser();
+      if (localU) setAuthUser(localU);
       const [vData, hItems] = await Promise.all([getStandaloneVoices(), getStandaloneHistory()]);
       setVoices(vData.voices);
       setCustomVoices(vData.customVoices);
@@ -324,6 +338,8 @@ export function App() {
     } catch {
       // Seamless automatic switch to On-Device Standalone mode when server is unreachable
       setStandaloneMode(true);
+      const localU = getStandaloneSessionUser();
+      if (localU) setAuthUser(localU);
       const [vData, hItems] = await Promise.all([getStandaloneVoices(), getStandaloneHistory()]);
       setVoices(vData.voices);
       setCustomVoices(vData.customVoices);
@@ -469,6 +485,7 @@ export function App() {
           rate: targetRate,
           pitch: targetPitch,
           volume: targetVolume,
+          quality: qualityTier,
         });
         if (created.latencyMs !== undefined) {
           setLatencyLabel(`⚡ On-Device in ${created.latencyMs} ms`);
@@ -487,6 +504,7 @@ export function App() {
           rate: targetRate,
           pitch: targetPitch,
           volume: targetVolume,
+          quality: qualityTier,
         }),
       });
       if (!res.ok) {
@@ -518,8 +536,16 @@ export function App() {
       currentVoiceObj?.kind === 'designed' ||
       currentVoiceObj?.kind === 'hindi-studio';
 
-    // Use full buffered DSP synthesis when custom EQ/formant shaping is active, long script, or standalone device mode
-    if (standaloneMode || isNativeCapacitor() || !fastStream || isDspProfile || text.trim().length > 1800) {
+    // Use buffered DSP synthesis when quality tier >= High, custom EQ/formant active, long script, or standalone device mode
+    if (
+      standaloneMode ||
+      isNativeCapacitor() ||
+      !fastStream ||
+      qualityTier === 'high' ||
+      qualityTier === 'ultra' ||
+      isDspProfile ||
+      text.trim().length > 1800
+    ) {
       await generateBuffered(text, selectedVoice, rate, pitch, volume);
       return;
     }
@@ -966,10 +992,54 @@ export function App() {
     }, 1500);
   };
 
+  const handleLocalAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setAuthSubmitting(true);
+    try {
+      if (standaloneMode || (isNativeCapacitor() && !serverUrl.trim())) {
+        const u =
+          authMode === 'signup'
+            ? await standaloneSignup(authName, authEmail, authPassword)
+            : await standaloneLogin(authEmail, authPassword);
+        setAuthUser(u);
+        setShowAuthModal(false);
+        setNotice(authMode === 'signup' ? `Account created! Welcome, ${u.name}` : `Welcome back, ${u.name}`);
+        setAuthPassword('');
+        return;
+      }
+
+      const endpoint = authMode === 'signup' ? '/api/auth/signup' : '/api/auth/login';
+      const body =
+        authMode === 'signup'
+          ? { name: authName, email: authEmail, password: authPassword }
+          : { email: authEmail, password: authPassword };
+      const res = await fetch(apiUrl(endpoint), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || 'Authentication failed');
+      setAuthToken(data.token);
+      setAuthUser(data.user);
+      localStorage.setItem(AUTH_TOKEN_KEY, data.token);
+      setShowAuthModal(false);
+      setAuthPassword('');
+      await refreshData(undefined, data.token);
+      setNotice(authMode === 'signup' ? `Signed up as ${data.user.name}!` : `Signed in as ${data.user.name}!`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Sign Up / Login failed');
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
+
   const handleSignOut = () => {
     setAuthToken('');
     setAuthUser(null);
     localStorage.removeItem(AUTH_TOKEN_KEY);
+    standaloneLogout();
     setNotice('Signed out.');
     refreshData(undefined, '').catch(() => {});
   };
@@ -1009,12 +1079,15 @@ export function App() {
         </div>
         <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
           <button
-            className="vs-btn"
+            className={authUser ? 'vs-btn' : 'vs-btn vs-btn-primary'}
             style={{ padding: '6px 10px', fontSize: 12 }}
-            onClick={() => setShowAuthModal(true)}
+            onClick={() => {
+              setAuthMode('signup');
+              setShowAuthModal(true);
+            }}
           >
             {authUser ? <User size={13} color="#34d399" /> : <LogIn size={13} />}
-            {authUser ? authUser.name.split(' ')[0] : 'Google'}
+            {authUser ? authUser.name.split(' ')[0] : 'Sign Up'}
           </button>
           <button className="vs-btn" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => setShowGetApp(true)}>
             <Download size={13} /> App
@@ -1068,7 +1141,7 @@ export function App() {
           {authUser ? (
             <button
               className="vs-btn"
-              style={{ width: '100%', justifyContent: 'space-between', padding: '8px 10px' }}
+              style={{ width: '100%', justifyContent: 'space-between', padding: '9px 10px' }}
               onClick={() => setShowAuthModal(true)}
             >
               <span style={{ display: 'flex', alignItems: 'center', gap: 8, overflow: 'hidden' }}>
@@ -1077,20 +1150,27 @@ export function App() {
                   {authUser.name}
                 </span>
               </span>
-              <span style={{ fontSize: 10.5, color: '#34d399' }}>Cloud</span>
+              <span style={{ fontSize: 10.5, color: '#34d399' }}>Account</span>
             </button>
           ) : (
-            <button className="vs-btn" style={{ width: '100%' }} onClick={startGoogleSignIn}>
-              <LogIn size={15} color="#38bdf8" />
-              <span>Google Sign-Up / In</span>
+            <button
+              className="vs-btn vs-btn-primary"
+              style={{ width: '100%' }}
+              onClick={() => {
+                setAuthMode('signup');
+                setShowAuthModal(true);
+              }}
+            >
+              <LogIn size={15} />
+              <span>Sign Up / Log In</span>
             </button>
           )}
-          <button className="vs-btn vs-btn-primary" style={{ width: '100%' }} onClick={() => setShowGetApp(true)}>
+          <button className="vs-btn" style={{ width: '100%' }} onClick={() => setShowGetApp(true)}>
             <Download size={15} />
-            <span>Install / Cloud</span>
+            <span>Download / Settings</span>
           </button>
-          <div style={{ fontSize: 11, color: '#71717a', padding: '4px 6px', lineHeight: 1.45 }}>
-            <div>{standaloneMode ? 'Mode: On-Device' : 'Mode: Cloud Server'}</div>
+          <div style={{ fontSize: 11, color: '#94a3b8', padding: '4px 6px', lineHeight: 1.45 }}>
+            <div>{standaloneMode ? 'Running: Local Device' : 'Running: Local Server'}</div>
             <div>Custom Voices: {customVoices.length}</div>
           </div>
         </div>
@@ -1098,6 +1178,56 @@ export function App() {
 
       {/* Main Workspace */}
       <main className="vs-main">
+        {/* Desktop Studio Header Bar (Visible Account & Local Mode Controls) */}
+        <div className="vs-topbar">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <span
+              style={{
+                width: 9,
+                height: 9,
+                borderRadius: 999,
+                background: '#34d399',
+                boxShadow: '0 0 10px #34d399',
+              }}
+            />
+            <span style={{ fontSize: 13, fontWeight: 700 }}>
+              {standaloneMode ? 'On-Device Local Studio' : 'Local Studio Server Active'}
+            </span>
+            <span className="vs-chip" style={{ borderColor: 'rgba(56,189,248,0.4)', color: '#38bdf8' }}>
+              {TTS_MODEL_TIERS.find((t) => t.id === qualityTier)?.name || 'Pro Studio HD'}
+            </span>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            {authUser ? (
+              <button className="vs-btn" onClick={() => setShowAuthModal(true)}>
+                <User size={14} color="#34d399" />
+                <span>{authUser.name}</span>
+              </button>
+            ) : (
+              <>
+                <button
+                  className="vs-btn"
+                  onClick={() => {
+                    setAuthMode('login');
+                    setShowAuthModal(true);
+                  }}
+                >
+                  Log In
+                </button>
+                <button
+                  className="vs-btn vs-btn-primary"
+                  onClick={() => {
+                    setAuthMode('signup');
+                    setShowAuthModal(true);
+                  }}
+                >
+                  <LogIn size={14} />
+                  <span>Sign Up Free</span>
+                </button>
+              </>
+            )}
+          </div>
+        </div>
         {error && (
           <div
             style={{
@@ -1207,7 +1337,34 @@ export function App() {
 
               <div className="vs-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
                 <div>
-                  <div style={{ fontSize: 12, fontWeight: 700, color: '#a1a1aa', marginBottom: 6 }}>
+                  <div style={{ fontSize: 11.5, fontWeight: 700, color: '#94a3b8', marginBottom: 7, letterSpacing: '0.04em' }}>
+                    TTS MODEL QUALITY (LOW → ULTRA HIGH)
+                  </div>
+                  <div className="vs-tier-grid">
+                    {TTS_MODEL_TIERS.map((tier) => (
+                      <button
+                        key={tier.id}
+                        type="button"
+                        className={`vs-tier-card ${qualityTier === tier.id ? 'active' : ''}`}
+                        onClick={() => setQualityTier(tier.id)}
+                        title={tier.desc}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
+                          <span style={{ fontSize: 12, fontWeight: 800 }}>{tier.tier}</span>
+                          <span style={{ fontSize: 10, color: qualityTier === tier.id ? '#38bdf8' : '#94a3b8', fontWeight: 700 }}>
+                            {tier.badge}
+                          </span>
+                        </div>
+                        <span style={{ fontSize: 11, color: '#cbd5e1', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {tier.name}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <div style={{ fontSize: 11.5, fontWeight: 700, color: '#94a3b8', marginBottom: 6, letterSpacing: '0.04em' }}>
                     VOICE ACTOR (HINDI / NEURAL / CLONED)
                   </div>
                   <select
@@ -1810,14 +1967,16 @@ export function App() {
         </button>
       </nav>
 
-      {/* Google Sign-Up / Account & Cloud Modal */}
+      {/* Sign Up / Log In & Account Modal */}
       {showAuthModal && (
         <div className="vs-modal-backdrop" onClick={() => setShowAuthModal(false)}>
-          <div className="vs-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Google Account and Cloud Server">
+          <div className="vs-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Sign Up and Account">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                 <User size={19} color="#38bdf8" />
-                <h2 style={{ margin: 0, fontSize: 18, fontWeight: 800 }}>Google Account & Cloud Server</h2>
+                <h2 style={{ margin: 0, fontSize: 18, fontWeight: 800 }}>
+                  {authUser ? 'Your VocalPulse Account' : authMode === 'signup' ? 'Create Your Account' : 'Log In to VocalPulse AI'}
+                </h2>
               </div>
               <button className="vs-btn" style={{ padding: '6px 9px' }} onClick={() => setShowAuthModal(false)} aria-label="Close">
                 <X size={15} />
@@ -1825,7 +1984,7 @@ export function App() {
             </div>
 
             {authUser ? (
-              <div className="vs-card" style={{ background: '#18181b', padding: 16, display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div className="vs-card" style={{ background: 'rgba(24,27,38,0.9)', padding: 16, display: 'flex', flexDirection: 'column', gap: 10 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
                   {authUser.picture ? (
                     <img src={authUser.picture} alt="" style={{ width: 42, height: 42, borderRadius: 999 }} />
@@ -1836,68 +1995,76 @@ export function App() {
                   )}
                   <div>
                     <div style={{ fontWeight: 800, fontSize: 15 }}>{authUser.name}</div>
-                    <div style={{ fontSize: 12.5, color: '#a1a1aa' }}>{authUser.email}</div>
+                    <div style={{ fontSize: 12.5, color: '#94a3b8' }}>{authUser.email}</div>
                   </div>
                 </div>
                 <div style={{ fontSize: 12, color: '#34d399' }}>
-                  Synced to Cloud Server — your cloned voices & MP3 history follow your Google account.
+                  Signed in locally — your cloned voices & generated MP3 history are linked to this profile.
                 </div>
                 <button className="vs-btn" onClick={handleSignOut} style={{ color: '#f87171', alignSelf: 'flex-start' }}>
                   <LogOut size={14} /> Sign Out
                 </button>
               </div>
             ) : (
-              <div className="vs-card" style={{ background: '#18181b', padding: 16, display: 'flex', flexDirection: 'column', gap: 12 }}>
-                <div style={{ fontSize: 13, color: '#d4d4d8', lineHeight: 1.5 }}>
-                  Sign up or sign in with Google to save your custom cloned voices and MP3 history on the VocalPulse AI Cloud Server across phone & laptop.
-                </div>
-                <div style={{ fontSize: 12, color: '#a1a1aa' }}>
-                  Cloud Server URL (e.g. <code>https://vocalpulse-ai.onrender.com</code>):
-                </div>
-                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                  <input
-                    className="vs-input"
-                    style={{ flex: 1, minWidth: 200 }}
-                    placeholder="https://your-app.onrender.com"
-                    value={serverUrl}
-                    onChange={(e) => setServerUrl(e.target.value)}
-                  />
+              <div className="vs-card" style={{ background: 'rgba(24,27,38,0.9)', padding: 16, display: 'flex', flexDirection: 'column', gap: 12 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
                   <button
-                    className="vs-btn"
-                    onClick={() => {
-                      const nextUrl = serverUrl.trim();
-                      localStorage.setItem(SERVER_URL_KEY, nextUrl);
-                      setError(null);
-                      refreshData(nextUrl)
-                        .then(() => setNotice(nextUrl ? `Connected to ${nextUrl}` : 'Switched to On-Device Mode'))
-                        .catch((err) => setError(err instanceof Error ? err.message : 'Connection failed'));
-                    }}
+                    type="button"
+                    className={`vs-btn ${authMode === 'signup' ? 'vs-btn-primary' : ''}`}
+                    onClick={() => setAuthMode('signup')}
                   >
-                    Connect
+                    Sign Up
+                  </button>
+                  <button
+                    type="button"
+                    className={`vs-btn ${authMode === 'login' ? 'vs-btn-primary' : ''}`}
+                    onClick={() => setAuthMode('login')}
+                  >
+                    Log In
                   </button>
                 </div>
 
-                {googleConfigured ? (
-                  <button className="vs-btn vs-btn-primary" disabled={authPolling} onClick={startGoogleSignIn}>
-                    {authPolling ? <Loader2 size={15} className="spin" /> : <LogIn size={15} />}
-                    {authPolling ? 'Waiting for Google Sign-In in browser...' : 'Continue with Google'}
+                <form onSubmit={handleLocalAuthSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  {authMode === 'signup' && (
+                    <input
+                      className="vs-input"
+                      placeholder="Full Name"
+                      value={authName}
+                      onChange={(e) => setAuthName(e.target.value)}
+                      required
+                    />
+                  )}
+                  <input
+                    className="vs-input"
+                    type="email"
+                    placeholder="Email Address (e.g. name@gmail.com)"
+                    value={authEmail}
+                    onChange={(e) => setAuthEmail(e.target.value)}
+                    required
+                  />
+                  <input
+                    className="vs-input"
+                    type="password"
+                    placeholder="Password (min 4 characters)"
+                    value={authPassword}
+                    onChange={(e) => setAuthPassword(e.target.value)}
+                    minLength={4}
+                    required
+                  />
+                  <button type="submit" className="vs-btn vs-btn-primary" disabled={authSubmitting}>
+                    {authSubmitting ? <Loader2 size={15} className="spin" /> : <LogIn size={15} />}
+                    {authMode === 'signup' ? 'Create Account' : 'Log In'}
                   </button>
-                ) : (
-                  <div style={{ fontSize: 12, color: '#fbbf24', lineHeight: 1.55, background: 'rgba(251,191,36,0.1)', padding: 10, borderRadius: 8 }}>
-                    <strong>Cloud setup needed:</strong> Deploy your repo to Render (free) and set{' '}
-                    <code>GOOGLE_CLIENT_ID</code> + <code>GOOGLE_CLIENT_SECRET</code> in Environment Variables to activate live Google Sign-In.
-                    <div style={{ marginTop: 8 }}>
-                      <a
-                        className="vs-btn vs-btn-primary"
-                        href="https://render.com/deploy?repo=https://github.com/huzaib0/vocalpulse-ai"
-                        target="_blank"
-                        rel="noreferrer"
-                        style={{ textDecoration: 'none', display: 'inline-flex' }}
-                      >
-                        Deploy Free Cloud Server on Render
-                      </a>
-                    </div>
-                  </div>
+                </form>
+
+                {googleConfigured && (
+                  <>
+                    <div style={{ textAlign: 'center', fontSize: 11.5, color: '#94a3b8' }}>or</div>
+                    <button className="vs-btn" disabled={authPolling} onClick={startGoogleSignIn}>
+                      {authPolling ? <Loader2 size={15} className="spin" /> : <LogIn size={15} color="#38bdf8" />}
+                      {authPolling ? 'Waiting for Google Sign-In...' : 'Continue with Google'}
+                    </button>
+                  </>
                 )}
               </div>
             )}

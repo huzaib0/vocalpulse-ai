@@ -232,13 +232,39 @@ def apply_dsp_to_mp3(
     bass_db: float = 0.0,
     treble_db: float = 0.0,
     reverb: bool = False,
+    quality: str = "medium",
 ) -> None:
-    """Apply subtle studio EQ, formant depth shaping, and optional warmth reverb via ffmpeg."""
+    """Apply studio EQ, formant depth shaping, broadcast compression & bitrate mastering (low -> ultra)."""
+    q = (quality or "medium").lower()
+    if q == "low":
+        shutil.copyfile(input_mp3, output_mp3)
+        return
+
+    extra_bass = 0.0
+    extra_treble = 0.0
+    bitrate = "128k"
+    force_master = False
+    if q == "high":
+        extra_bass = 0.8
+        extra_treble = 1.4
+        bitrate = "192k"
+        force_master = True
+    elif q == "ultra":
+        extra_bass = 1.6
+        extra_treble = 2.0
+        bitrate = "320k"
+        force_master = True
+
+    eff_bass = bass_db + extra_bass
+    eff_treble = treble_db + extra_treble
+    eff_reverb = reverb or (q == "ultra" and abs(bass_db) >= 0.5)
+
     needs_dsp = (
-        abs(formant_shift) > 0.01
-        or abs(bass_db) > 0.3
-        or abs(treble_db) > 0.3
-        or reverb
+        force_master
+        or abs(formant_shift) > 0.01
+        or abs(eff_bass) > 0.3
+        or abs(eff_treble) > 0.3
+        or eff_reverb
     )
     if not needs_dsp:
         shutil.copyfile(input_mp3, output_mp3)
@@ -251,23 +277,21 @@ def apply_dsp_to_mp3(
         sr = 24000
         new_sr = int(sr * factor)
         tempo = 1.0 / factor
-        # clamp atempo cleanly within [0.5, 2.0]
         tempo = max(0.5, min(2.0, tempo))
         filters.append(f"aresample={sr},asetrate={new_sr},aresample={sr},atempo={tempo:.4f}")
 
-    if abs(bass_db) > 0.3:
-        filters.append(f"equalizer=f=130:width_type=o:width=1.4:g={bass_db:.1f}")
-    if abs(treble_db) > 0.3:
-        filters.append(f"equalizer=f=4200:width_type=o:width=1.6:g={treble_db:.1f}")
-    if reverb:
-        filters.append("aecho=0.8:0.88:28:0.18")
+    if abs(eff_bass) > 0.3:
+        filters.append(f"equalizer=f=130:width_type=o:width=1.4:g={eff_bass:.1f}")
+    if abs(eff_treble) > 0.3:
+        filters.append(f"equalizer=f=4200:width_type=o:width=1.6:g={eff_treble:.1f}")
+    if eff_reverb:
+        filters.append("aecho=0.8:0.88:24:0.14")
 
     # Gentle broadcast compression/normalization
-    filters.append("acompressor=threshold=-18dB:ratio=2.5:attack=15:release=120")
+    filters.append("acompressor=threshold=-18dB:ratio=2.4:attack=15:release=120")
 
     ffmpeg_bin = find_ffmpeg()
     if not ffmpeg_bin:
-        # Cleanly bypass FFmpeg DSP on systems where ffmpeg is not installed
         shutil.copyfile(input_mp3, output_mp3)
         return
 
@@ -281,7 +305,7 @@ def apply_dsp_to_mp3(
         "-codec:a",
         "libmp3lame",
         "-b:a",
-        "192k",
+        bitrate,
         str(output_mp3),
     ]
     try:

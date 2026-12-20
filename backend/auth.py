@@ -67,11 +67,18 @@ class CloudAuthManager:
                     email TEXT NOT NULL,
                     name TEXT NOT NULL,
                     picture TEXT DEFAULT '',
+                    password_hash TEXT DEFAULT '',
+                    provider TEXT DEFAULT 'local',
                     created_at TEXT NOT NULL,
                     last_login TEXT NOT NULL
                 )
                 """
             )
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
+            if "password_hash" not in cols:
+                conn.execute("ALTER TABLE users ADD COLUMN password_hash TEXT DEFAULT ''")
+            if "provider" not in cols:
+                conn.execute("ALTER TABLE users ADD COLUMN provider TEXT DEFAULT 'google'")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS auth_challenges (
@@ -122,6 +129,70 @@ class CloudAuthManager:
         except Exception:
             return None
 
+    @staticmethod
+    def _hash_password(password: str, salt: Optional[str] = None) -> str:
+        s = salt or secrets.token_hex(16)
+        dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), s.encode("ascii"), 120_000)
+        return f"{s}${dk.hex()}"
+
+    @classmethod
+    def _verify_password(cls, password: str, stored_hash: str) -> bool:
+        if not stored_hash or "$" not in stored_hash:
+            return False
+        salt, _ = stored_hash.split("$", 1)
+        expected = cls._hash_password(password, salt)
+        return hmac.compare_digest(expected, stored_hash)
+
+    def signup_local_user(self, name: str, email: str, password: str) -> Dict[str, Any]:
+        clean_email = email.strip().lower()
+        clean_name = name.strip() or clean_email.split("@")[0]
+        if "@" not in clean_email or "." not in clean_email.split("@", 1)[-1]:
+            raise HTTPException(status_code=400, detail="Please enter a valid email address.")
+        if len(password) < 4:
+            raise HTTPException(status_code=400, detail="Password must be at least 4 characters.")
+
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+        pw_hash = self._hash_password(password)
+        local_sub = f"local:{clean_email}"
+        user_id = "u_" + hashlib.sha256(local_sub.encode("utf-8")).hexdigest()[:16]
+
+        with closing(self._connect()) as conn, conn:
+            existing = conn.execute(
+                "SELECT id FROM users WHERE lower(email) = ?", (clean_email,)
+            ).fetchone()
+            if existing:
+                raise HTTPException(status_code=409, detail="An account with this email already exists. Please Log In.")
+            conn.execute(
+                """
+                INSERT INTO users (id, google_sub, email, name, picture, password_hash, provider, created_at, last_login)
+                VALUES (?, ?, ?, ?, '', ?, 'local', ?, ?)
+                """,
+                (user_id, local_sub, clean_email, clean_name, pw_hash, now_iso, now_iso),
+            )
+            conn.commit()
+        return {"id": user_id, "email": clean_email, "name": clean_name, "picture": "", "provider": "local"}
+
+    def login_local_user(self, email: str, password: str) -> Dict[str, Any]:
+        clean_email = email.strip().lower()
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+        with closing(self._connect()) as conn, conn:
+            row = conn.execute(
+                "SELECT * FROM users WHERE lower(email) = ?", (clean_email,)
+            ).fetchone()
+            if not row or not row["password_hash"]:
+                raise HTTPException(status_code=401, detail="Account not found or uses Google Sign-In. Please Sign Up.")
+            if not self._verify_password(password, row["password_hash"]):
+                raise HTTPException(status_code=401, detail="Incorrect password.")
+            conn.execute("UPDATE users SET last_login = ? WHERE id = ?", (now_iso, row["id"]))
+            conn.commit()
+        return {
+            "id": row["id"],
+            "email": row["email"],
+            "name": row["name"],
+            "picture": row["picture"] or "",
+            "provider": "local",
+        }
+
     def upsert_google_user(self, sub: str, email: str, name: str, picture: str = "") -> Dict[str, Any]:
         now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
         with closing(self._connect()) as conn, conn:
@@ -135,7 +206,7 @@ class CloudAuthManager:
             else:
                 user_id = "u_" + hashlib.sha256(sub.encode("utf-8")).hexdigest()[:16]
                 conn.execute(
-                    "INSERT INTO users (id, google_sub, email, name, picture, created_at, last_login) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO users (id, google_sub, email, name, picture, password_hash, provider, created_at, last_login) VALUES (?, ?, ?, ?, ?, '', 'google', ?, ?)",
                     (user_id, sub, email, name, picture, now_iso, now_iso),
                 )
             conn.commit()
@@ -212,6 +283,17 @@ class IdTokenRequest(BaseModel):
     idToken: str
 
 
+class SignupRequest(BaseModel):
+    name: str
+    email: str
+    password: str
+
+
+class LoginRequest(BaseModel):
+    email: str
+    password: str
+
+
 def _http_post_form(url: str, data: Dict[str, str]) -> Dict[str, Any]:
     encoded = urllib.parse.urlencode(data).encode("utf-8")
     req = urllib.request.Request(
@@ -256,6 +338,18 @@ def build_auth_router(auth: CloudAuthManager) -> APIRouter:
         if not user:
             raise HTTPException(status_code=401, detail="Not signed in")
         return {"user": user}
+
+    @router.post("/signup")
+    def local_signup(req: SignupRequest):
+        user = auth.signup_local_user(req.name, req.email, req.password)
+        token = auth.issue_user_session(user)
+        return {"token": token, "user": user}
+
+    @router.post("/login")
+    def local_login(req: LoginRequest):
+        user = auth.login_local_user(req.email, req.password)
+        token = auth.issue_user_session(user)
+        return {"token": token, "user": user}
 
     @router.post("/logout")
     def auth_logout():

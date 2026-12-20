@@ -51,8 +51,101 @@ export interface HistoryEntry {
 
 const CUSTOM_VOICES_KEY = 'vocalpulse_custom_voices_v1';
 const HISTORY_KEY = 'vocalpulse_history_v1';
+const LOCAL_USERS_KEY = 'vocalpulse_local_accounts_v1';
+const LOCAL_SESSION_USER_KEY = 'vocalpulse_local_session_user_v1';
 const IDB_NAME = 'vocalpulse_audio_db';
 const IDB_STORE = 'tracks';
+
+export type QualityTier = 'low' | 'medium' | 'high' | 'ultra';
+
+export interface TtsModelTier {
+  id: QualityTier;
+  name: string;
+  tier: string;
+  badge: string;
+  desc: string;
+}
+
+export const TTS_MODEL_TIERS: TtsModelTier[] = [
+  { id: 'low', name: 'Lite / Offline Fast', tier: 'Low', badge: 'Fastest', desc: 'Instant low-latency speech & offline device TTS' },
+  { id: 'medium', name: 'Standard Neural V2', tier: 'Medium', badge: 'Balanced', desc: 'Natural human neural voices & smart Hindi/Urdu routing' },
+  { id: 'high', name: 'Pro Studio HD', tier: 'High', badge: '192 kbps', desc: 'Broadcast clarity mastering & crisp vocal EQ' },
+  { id: 'ultra', name: 'Ultra Cinema Neural', tier: 'Ultra High', badge: '320 kbps', desc: 'Maximum expressive depth & cinema mastering' },
+];
+
+export interface LocalUser {
+  id: string;
+  email: string;
+  name: string;
+  picture?: string;
+  provider?: string;
+}
+
+async function hashPass(password: string): Promise<string> {
+  const bytes = new TextEncoder().encode(password);
+  if (crypto?.subtle) {
+    const dig = await crypto.subtle.digest('SHA-256', bytes);
+    return Array.from(new Uint8Array(dig)).map((b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  return btoa(password);
+}
+
+export async function standaloneSignup(name: string, email: string, password: string): Promise<LocalUser> {
+  const cleanEmail = email.trim().toLowerCase();
+  const cleanName = name.trim() || cleanEmail.split('@')[0];
+  if (!cleanEmail.includes('@') || !cleanEmail.split('@')[1]?.includes('.')) {
+    throw new Error('Please enter a valid email address.');
+  }
+  if (password.length < 4) {
+    throw new Error('Password must be at least 4 characters.');
+  }
+  const raw = localStorage.getItem(LOCAL_USERS_KEY);
+  const accounts: Array<LocalUser & { pw: string }> = raw ? JSON.parse(raw) : [];
+  if (accounts.some((a) => a.email === cleanEmail)) {
+    throw new Error('Account already exists with this email. Please Log In.');
+  }
+  const pw = await hashPass(password);
+  const user: LocalUser = {
+    id: `local_${Math.random().toString(16).slice(2, 12)}`,
+    email: cleanEmail,
+    name: cleanName,
+    provider: 'local',
+  };
+  accounts.push({ ...user, pw });
+  localStorage.setItem(LOCAL_USERS_KEY, JSON.stringify(accounts));
+  localStorage.setItem(LOCAL_SESSION_USER_KEY, JSON.stringify(user));
+  return user;
+}
+
+export async function standaloneLogin(email: string, password: string): Promise<LocalUser> {
+  const cleanEmail = email.trim().toLowerCase();
+  const raw = localStorage.getItem(LOCAL_USERS_KEY);
+  const accounts: Array<LocalUser & { pw: string }> = raw ? JSON.parse(raw) : [];
+  const found = accounts.find((a) => a.email === cleanEmail);
+  if (!found) {
+    throw new Error('No local account found for this email. Please Sign Up first.');
+  }
+  const pw = await hashPass(password);
+  if (found.pw !== pw) {
+    throw new Error('Incorrect password.');
+  }
+  const user: LocalUser = { id: found.id, email: found.email, name: found.name, provider: 'local' };
+  localStorage.setItem(LOCAL_SESSION_USER_KEY, JSON.stringify(user));
+  return user;
+}
+
+export function getStandaloneSessionUser(): LocalUser | null {
+  try {
+    const raw = localStorage.getItem(LOCAL_SESSION_USER_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function standaloneLogout(): void {
+  localStorage.removeItem(LOCAL_SESSION_USER_KEY);
+}
 
 export function getNativePlugin(): {
   fetchVoices: () => Promise<{ voicesJson: string }>;
@@ -456,10 +549,12 @@ export async function standaloneGenerate(params: {
   rate: number;
   pitch: number;
   volume: number;
+  quality?: QualityTier;
 }): Promise<HistoryEntry> {
   const t0 = performance.now();
   const synth = await synthesizeAudioBytes(params.text, params.voice, params.rate, params.pitch, params.volume);
   const latencyMs = Math.round(performance.now() - t0);
+  const qTag = params.quality === 'ultra' ? ' • Ultra' : params.quality === 'high' ? ' • Pro HD' : params.quality === 'low' ? ' • Lite' : '';
 
   const id = Math.random().toString(16).slice(2, 14);
   const ext = synth.mimeType.includes('wav') ? 'wav' : 'mp3';
@@ -472,7 +567,7 @@ export async function standaloneGenerate(params: {
     audioUrl,
     text: params.text.trim(),
     voice: params.voice,
-    voiceLabel: synth.label,
+    voiceLabel: `${synth.label}${qTag}`,
     rate: params.rate,
     pitch: params.pitch,
     volume: params.volume,

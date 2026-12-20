@@ -264,6 +264,39 @@ class GenerateRequest(BaseModel):
     rate: int = Field(0, ge=-50, le=75)
     pitch: int = Field(0, ge=-30, le=30)
     volume: int = Field(0, ge=-50, le=50)
+    quality: str = "medium"
+
+
+TTS_MODEL_TIERS = [
+    {
+        "id": "low",
+        "name": "Lite / Offline Fast",
+        "tier": "Low",
+        "badge": "Fastest",
+        "desc": "Instant 48kbps stream or offline device TTS fallback",
+    },
+    {
+        "id": "medium",
+        "name": "Standard Neural V2",
+        "tier": "Medium",
+        "badge": "Balanced",
+        "desc": "Natural Microsoft Neural speech & smart Hindi/Urdu routing",
+    },
+    {
+        "id": "high",
+        "name": "Pro Studio HD",
+        "tier": "High",
+        "badge": "192 kbps",
+        "desc": "Studio clarity EQ + broadcast vocal compression",
+    },
+    {
+        "id": "ultra",
+        "name": "Ultra Cinema Neural",
+        "tier": "Ultra High",
+        "badge": "320 kbps",
+        "desc": "Maximum expressive richness, warm bass & 320kbps mastering",
+    },
+]
 
 
 class DialogueLine(BaseModel):
@@ -330,8 +363,8 @@ def get_voice_profile(voice_id: str, custom_voices_file: Optional[Path] = None) 
     return None
 
 
-def make_cache_key(text: str, voice: str, rate: int, pitch: int, volume: int) -> str:
-    payload = f"{text.strip()}|{voice}|{rate}|{pitch}|{volume}"
+def make_cache_key(text: str, voice: str, rate: int, pitch: int, volume: int, quality: str = "medium") -> str:
+    payload = f"{text.strip()}|{voice}|{rate}|{pitch}|{volume}|{quality}"
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
 
 
@@ -449,6 +482,25 @@ async def synth_raw_bytes(text: str, voice: str, rate: int, pitch: int, volume: 
     raise RuntimeError(str(last_err or "Speech synthesis returned empty audio"))
 
 
+def _synth_offline_pyttsx3(text: str, out_wav: Path, rate: int = 0) -> bytes:
+    """Offline Windows SAPI5 / local fallback synthesis via pyttsx3."""
+    import pyttsx3
+    eng = pyttsx3.init()
+    try:
+        base_rate = int(eng.getProperty("rate") or 175)
+        eng.setProperty("rate", max(90, min(300, int(base_rate * (1 + rate / 100.0)))))
+        eng.save_to_file(text.strip(), str(out_wav))
+        eng.runAndWait()
+    finally:
+        try:
+            eng.stop()
+        except Exception:
+            pass
+    if not out_wav.exists() or out_wav.stat().st_size == 0:
+        raise RuntimeError("Offline device TTS returned empty audio")
+    return out_wav.read_bytes()
+
+
 async def synthesize_with_profile(
     text: str,
     voice_id: str,
@@ -457,21 +509,34 @@ async def synthesize_with_profile(
     pitch: int = 0,
     volume: int = 0,
     custom_voices_file: Optional[Path] = None,
+    quality: str = "medium",
 ) -> str:
     base_voice, eff_rate, eff_pitch, profile, label = resolve_safe_edge_params(
         text, voice_id, rate, pitch, custom_voices_file=custom_voices_file
     )
 
-    chunks = split_into_fast_chunks(text)
-    if len(chunks) == 1:
-        audio_bytes = await synth_raw_bytes(chunks[0], base_voice, eff_rate, eff_pitch, volume)
-    else:
-        parts = await asyncio.gather(
-            *[synth_raw_bytes(c, base_voice, eff_rate, eff_pitch, volume) for c in chunks]
-        )
-        audio_bytes = b"".join(parts)
+    try:
+        chunks = split_into_fast_chunks(text)
+        if len(chunks) == 1:
+            audio_bytes = await synth_raw_bytes(chunks[0], base_voice, eff_rate, eff_pitch, volume)
+        else:
+            parts = await asyncio.gather(
+                *[synth_raw_bytes(c, base_voice, eff_rate, eff_pitch, volume) for c in chunks]
+            )
+            audio_bytes = b"".join(parts)
+    except Exception as online_exc:
+        if (quality or "medium").lower() == "low":
+            wav_tmp = out_path.with_suffix(".offline.wav")
+            try:
+                wav_bytes = await asyncio.to_thread(_synth_offline_pyttsx3, text, wav_tmp, eff_rate)
+                out_path.write_bytes(wav_bytes)
+                return f"{label} (Offline)"
+            except Exception:
+                raise online_exc
+        raise
 
-    if not profile:
+    q = (quality or "medium").lower()
+    if not profile and q in ("low", "medium"):
         out_path.write_bytes(audio_bytes)
         return label
 
@@ -481,10 +546,11 @@ async def synthesize_with_profile(
         apply_dsp_to_mp3(
             raw_tmp,
             out_path,
-            formant_shift=float(profile.get("formantShift", 0.0)),
-            bass_db=float(profile.get("bassDb", 0.0)),
-            treble_db=float(profile.get("trebleDb", 0.0)),
-            reverb=bool(profile.get("reverb", False)),
+            formant_shift=float(profile.get("formantShift", 0.0)) if profile else 0.0,
+            bass_db=float(profile.get("bassDb", 0.0)) if profile else 0.0,
+            treble_db=float(profile.get("trebleDb", 0.0)) if profile else 0.0,
+            reverb=bool(profile.get("reverb", False)) if profile else False,
+            quality=q,
         )
     finally:
         if raw_tmp.exists():
@@ -538,6 +604,11 @@ def get_lan_ip() -> Tuple[str, List[Dict[str, str]]]:
 @app.get("/api/health")
 def health():
     return {"status": "ok", "engine": "edge-tts-turbo-stream"}
+
+
+@app.get("/api/models")
+def list_models():
+    return {"models": TTS_MODEL_TIERS}
 
 
 @app.get("/api/network-info")
@@ -851,7 +922,7 @@ def delete_custom_voice(voice_id: str, request: Request):
 async def generate_speech(req: GenerateRequest, request: Request):
     t0 = time.perf_counter()
     out_dir, _, _, history_file, custom_file, uid = resolve_user_storage(request)
-    cache_key = f"{uid}:{make_cache_key(req.text, req.voice, req.rate, req.pitch, req.volume)}"
+    cache_key = f"{uid}:{make_cache_key(req.text, req.voice, req.rate, req.pitch, req.volume, req.quality)}"
     cached_filename = _cache_index.get(cache_key)
     if cached_filename and (out_dir / cached_filename).exists():
         history = load_json(history_file)
@@ -872,6 +943,7 @@ async def generate_speech(req: GenerateRequest, request: Request):
             pitch=req.pitch,
             volume=req.volume,
             custom_voices_file=custom_file,
+            quality=req.quality,
         )
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Voice synthesis failed: {exc}")

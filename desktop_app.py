@@ -123,71 +123,71 @@ class AsyncWorker(QThread):
 
 DARK_QSS = """
 QMainWindow, QWidget {
-    background-color: #09090b;
-    color: #fafafa;
+    background-color: #06070b;
+    color: #f8fafc;
     font-family: 'Segoe UI', Arial, sans-serif;
     font-size: 13px;
 }
 QFrame#Sidebar {
-    background-color: #0c0c0f;
-    border-right: 1px solid #27272a;
+    background-color: #0a0b11;
+    border-right: 1px solid #1e2230;
 }
 QFrame#Card {
-    background-color: #111114;
-    border: 1px solid #27272a;
-    border-radius: 14px;
+    background-color: #10121a;
+    border: 1px solid #1e2230;
+    border-radius: 16px;
 }
 QFrame#PlayerBar {
-    background-color: #0c0c0f;
-    border-top: 1px solid #27272a;
+    background-color: #0a0b11;
+    border-top: 1px solid #1e2230;
 }
 QPushButton {
-    background-color: #18181b;
-    color: #e4e4e7;
-    border: 1px solid #27272a;
-    border-radius: 9px;
+    background-color: #181b26;
+    color: #e2e8f0;
+    border: 1px solid #262b3d;
+    border-radius: 10px;
     padding: 8px 14px;
     font-weight: 600;
 }
 QPushButton:hover {
-    background-color: #27272a;
-    border-color: #52525b;
+    background-color: #24293a;
+    border-color: #38bdf8;
 }
 QPushButton:disabled {
-    color: #71717a;
+    color: #64748b;
 }
 QPushButton#PrimaryBtn {
-    background-color: #fafafa;
-    color: #09090b;
-    border: 1px solid #fafafa;
-    font-weight: 700;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #38bdf8, stop:1 #818cf8);
+    color: #06070b;
+    border: none;
+    font-weight: 800;
 }
 QPushButton#PrimaryBtn:hover {
-    background-color: #e4e4e7;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #7dd3fc, stop:1 #a5b4fc);
 }
 QPushButton#NavBtn {
     background-color: transparent;
     border: 1px solid transparent;
     text-align: left;
     padding: 10px 12px;
-    color: #a1a1aa;
+    color: #94a3b8;
 }
 QPushButton#NavBtn:hover {
-    background-color: #18181b;
-    color: #fafafa;
+    background-color: #141722;
+    color: #f8fafc;
 }
 QPushButton#NavBtn[active="true"] {
-    background-color: #18181b;
-    border: 1px solid #3f3f46;
+    background-color: #161d2e;
+    border: 1px solid rgba(56, 189, 248, 0.45);
     color: #38bdf8;
 }
 QPushButton#ChipBtn {
-    padding: 5px 10px;
+    padding: 5px 11px;
     border-radius: 14px;
     font-size: 11px;
 }
 QTextEdit, QLineEdit, QComboBox, QListWidget {
-    background-color: #18181b;
+    background-color: #121520;
     color: #fafafa;
     border: 1px solid #27272a;
     border-radius: 10px;
@@ -434,6 +434,15 @@ class VoxCraftDesktopApp(QMainWindow):
         cfg_l = QVBoxLayout(cfg_card)
         cfg_l.setContentsMargins(16, 16, 16, 16)
         cfg_l.setSpacing(11)
+
+        cfg_l.addWidget(QLabel("TTS MODEL QUALITY (LOW → ULTRA)"))
+        self.quality_combo = QComboBox()
+        self.quality_combo.addItem("Low • Lite / Offline Fast", "low")
+        self.quality_combo.addItem("Medium • Standard Neural V2", "medium")
+        self.quality_combo.addItem("High • Pro Studio HD (192kbps)", "high")
+        self.quality_combo.addItem("Ultra High • Cinema Neural (320kbps)", "ultra")
+        self.quality_combo.setCurrentIndex(2)
+        cfg_l.addWidget(self.quality_combo)
 
         cfg_l.addWidget(QLabel("SEARCH / FILTER VOICES"))
         self.voice_filter_input = QLineEdit()
@@ -878,14 +887,15 @@ class VoxCraftDesktopApp(QMainWindow):
         if not text.strip():
             return
         self.gen_btn.setEnabled(False)
-        self.status_lbl.setText("Synthesizing human voice...")
+        quality = self.quality_combo.currentData() if hasattr(self, "quality_combo") else "medium"
+        self.status_lbl.setText(f"Synthesizing ({quality.upper()})...")
         t0 = time.perf_counter()
 
         async def job():
             fid = uuid.uuid4().hex[:12]
             fname = f"voice_{fid}.mp3"
             out_path = OUTPUTS_DIR / fname
-            label = await synthesize_with_profile(text, voice_id, out_path, rate, pitch, volume)
+            label = await synthesize_with_profile(text, voice_id, out_path, rate, pitch, volume, quality=quality)
             ms = round((time.perf_counter() - t0) * 1000)
             return {
                 "id": fid,
@@ -1222,44 +1232,78 @@ class VoxCraftDesktopApp(QMainWindow):
     def _cloud_btn_label(self) -> str:
         user = (self.cloud_session or {}).get("user")
         if user and user.get("name"):
-            return f"Google: {user['name'][:16]}"
-        return "Google Sign-Up / Cloud"
+            return f"Account: {user['name'][:15]}"
+        return "Sign Up / Log In"
 
     def _open_cloud_account_dialog(self):
         dlg = QDialog(self)
-        dlg.setWindowTitle("VocalPulse AI — Google Account & Cloud Server")
-        dlg.resize(440, 260)
+        dlg.setWindowTitle("VocalPulse AI — Local Sign Up & Account")
+        dlg.resize(440, 340)
         lay = QVBoxLayout(dlg)
 
         user = self.cloud_session.get("user")
         status_lbl = QLabel(
             f"Signed in as: {user['name']} ({user['email']})"
             if user
-            else "Not signed in (using local standalone Voice Studio)."
+            else "Create a local account or log in (runs 100% locally on your PC)."
         )
         status_lbl.setWordWrap(True)
         lay.addWidget(status_lbl)
 
-        lay.addWidget(QLabel("Cloud Server URL (e.g. https://vocalpulse-ai.onrender.com):"))
-        url_input = QLineEdit(self.cloud_session.get("cloudUrl", ""))
-        url_input.setPlaceholderText("https://your-app.onrender.com")
-        lay.addWidget(url_input)
+        lay.addWidget(QLabel("Full Name (for Sign Up):"))
+        name_input = QLineEdit("")
+        name_input.setPlaceholderText("Your Name")
+        lay.addWidget(name_input)
+
+        lay.addWidget(QLabel("Email Address:"))
+        email_input = QLineEdit("")
+        email_input.setPlaceholderText("name@gmail.com")
+        lay.addWidget(email_input)
+
+        lay.addWidget(QLabel("Password (min 4 chars):"))
+        pw_input = QLineEdit("")
+        pw_input.setEchoMode(QLineEdit.EchoMode.Password)
+        pw_input.setPlaceholderText("Password")
+        lay.addWidget(pw_input)
 
         btn_row = QHBoxLayout()
-        google_btn = QPushButton("Continue with Google")
-        google_btn.setObjectName("PrimaryBtn")
+        signup_btn = QPushButton("Sign Up")
+        signup_btn.setObjectName("PrimaryBtn")
+        login_btn = QPushButton("Log In")
         signout_btn = QPushButton("Sign Out")
         signout_btn.setVisible(bool(user))
-        close_btn = QPushButton("Save & Close")
-        btn_row.addWidget(google_btn)
+        close_btn = QPushButton("Close")
+        btn_row.addWidget(signup_btn)
+        btn_row.addWidget(login_btn)
         btn_row.addWidget(signout_btn)
         btn_row.addWidget(close_btn)
         lay.addLayout(btn_row)
 
-        def on_save():
-            self.cloud_session["cloudUrl"] = url_input.text().strip().rstrip("/")
-            self._save_cloud_session()
-            dlg.accept()
+        def on_signup():
+            try:
+                u = backend_app.auth_manager.signup_local_user(
+                    name_input.text().strip(), email_input.text().strip(), pw_input.text()
+                )
+                tok = backend_app.auth_manager.issue_user_session(u)
+                self.cloud_session["token"] = tok
+                self.cloud_session["user"] = u
+                self._save_cloud_session()
+                status_lbl.setText(f"Account created! Signed in as: {u['name']} ({u['email']})")
+                signout_btn.setVisible(True)
+            except Exception as exc:
+                QMessageBox.warning(dlg, "Sign Up", getattr(exc, "detail", str(exc)))
+
+        def on_login():
+            try:
+                u = backend_app.auth_manager.login_local_user(email_input.text().strip(), pw_input.text())
+                tok = backend_app.auth_manager.issue_user_session(u)
+                self.cloud_session["token"] = tok
+                self.cloud_session["user"] = u
+                self._save_cloud_session()
+                status_lbl.setText(f"Welcome back! Signed in as: {u['name']} ({u['email']})")
+                signout_btn.setVisible(True)
+            except Exception as exc:
+                QMessageBox.warning(dlg, "Log In", getattr(exc, "detail", str(exc)))
 
         def on_signout():
             self.cloud_session["token"] = ""
@@ -1268,55 +1312,10 @@ class VoxCraftDesktopApp(QMainWindow):
             status_lbl.setText("Signed out.")
             signout_btn.setVisible(False)
 
-        def on_google_signin():
-            base = url_input.text().strip().rstrip("/")
-            if not base:
-                QMessageBox.warning(dlg, "Cloud Server URL Needed", "Enter your Cloud Server URL first (e.g. https://vocalpulse-ai.onrender.com).")
-                return
-            self.cloud_session["cloudUrl"] = base
-            self._save_cloud_session()
-            challenge = uuid.uuid4().hex
-            login_url = f"{base}/api/auth/google/login?mode=app&challenge={urllib.parse.quote(challenge)}"
-            webbrowser.open(login_url)
-            status_lbl.setText("Waiting for Google Sign-In in your browser...")
-            google_btn.setEnabled(False)
-
-            async def poll_job():
-                deadline = time.time() + 180
-                while time.time() < deadline:
-                    await asyncio.sleep(1.5)
-                    try:
-                        req = urllib.request.Request(f"{base}/api/auth/google/poll?challenge={urllib.parse.quote(challenge)}")
-                        with urllib.request.urlopen(req, timeout=8) as resp:
-                            data = json.loads(resp.read().decode("utf-8"))
-                        if data.get("status") == "complete" and data.get("token"):
-                            return data
-                    except Exception:
-                        pass
-                raise RuntimeError("Google Sign-In timed out.")
-
-            def on_done(data: dict):
-                self.cloud_session["token"] = data["token"]
-                self.cloud_session["user"] = data.get("user")
-                self._save_cloud_session()
-                u = data.get("user") or {}
-                status_lbl.setText(f"Signed in as: {u.get('name', '')} ({u.get('email', '')})")
-                signout_btn.setVisible(True)
-                google_btn.setEnabled(True)
-
-            def on_err(msg: str):
-                status_lbl.setText(msg)
-                google_btn.setEnabled(True)
-
-            w = AsyncWorker(poll_job)
-            w.finished_data.connect(on_done)
-            w.failed.connect(on_err)
-            self.workers.append(w)
-            w.start()
-
-        close_btn.clicked.connect(on_save)
+        close_btn.clicked.connect(dlg.accept)
+        signup_btn.clicked.connect(on_signup)
+        login_btn.clicked.connect(on_login)
         signout_btn.clicked.connect(on_signout)
-        google_btn.clicked.connect(on_google_signin)
         dlg.exec()
 
     # ==================== HISTORY ====================
