@@ -50,9 +50,9 @@ import {
   standaloneDesignVoice,
   standaloneGenerate,
   standaloneGenerateDialogue,
-  standaloneLogin,
   standaloneLogout,
-  standaloneSignup,
+  standaloneRequestOtp,
+  standaloneVerifyOtp,
 } from './standaloneEngine';
 
 interface DialogueLine {
@@ -212,6 +212,12 @@ export function App() {
   const [authEmail, setAuthEmail] = useState('');
   const [authPassword, setAuthPassword] = useState('');
   const [authSubmitting, setAuthSubmitting] = useState(false);
+  const [otpChallengeId, setOtpChallengeId] = useState('');
+  const [otpInput, setOtpInput] = useState('');
+  const [otpDelivery, setOtpDelivery] = useState<'email' | 'local'>('local');
+  const [otpHintCode, setOtpHintCode] = useState('');
+  const [otpStatusMsg, setOtpStatusMsg] = useState('');
+  const [modalAuthError, setModalAuthError] = useState<string | null>(null);
   const [googleConfigured, setGoogleConfigured] = useState<boolean>(false);
   const [authPolling, setAuthPolling] = useState<boolean>(false);
   const pollTimerRef = useRef<number | null>(null);
@@ -1032,44 +1038,95 @@ export function App() {
     }, 1500);
   };
 
-  const handleLocalAuthSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const resetOtpFlow = () => {
+    setOtpChallengeId('');
+    setOtpInput('');
+    setOtpHintCode('');
+    setOtpStatusMsg('');
+    setModalAuthError(null);
+  };
+
+  const requestOtpStep = async () => {
     setError(null);
+    setModalAuthError(null);
     setAuthSubmitting(true);
     try {
       if (standaloneMode || (isNativeCapacitor() && !serverUrl.trim())) {
-        const u =
-          authMode === 'signup'
-            ? await standaloneSignup(authName, authEmail, authPassword)
-            : await standaloneLogin(authEmail, authPassword);
-        setAuthUser(u);
-        setShowAuthModal(false);
-        setNotice(authMode === 'signup' ? `Account created! Welcome, ${u.name}` : `Welcome back, ${u.name}`);
-        setAuthPassword('');
+        const res = await standaloneRequestOtp(authMode, authName, authEmail, authPassword);
+        setOtpChallengeId(res.challengeId);
+        setOtpDelivery('local');
+        setOtpHintCode(res.devOtp);
+        setOtpStatusMsg(res.message);
+        setOtpInput('');
         return;
       }
 
-      const endpoint = authMode === 'signup' ? '/api/auth/signup' : '/api/auth/login';
-      const body =
-        authMode === 'signup'
-          ? { name: authName, email: authEmail, password: authPassword }
-          : { email: authEmail, password: authPassword };
-      const res = await fetch(apiUrl(endpoint), {
+      const res = await fetch(apiUrl('/api/auth/request-otp'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
+        body: JSON.stringify({
+          mode: authMode,
+          name: authName,
+          email: authEmail,
+          password: authPassword,
+        }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.detail || 'Authentication failed');
+      if (!res.ok) throw new Error(data.detail || 'Could not send OTP');
+      setOtpChallengeId(data.challengeId);
+      setOtpDelivery(data.delivery === 'email' ? 'email' : 'local');
+      setOtpHintCode(data.devOtp || '');
+      setOtpStatusMsg(data.message || `6-digit OTP sent to ${authEmail}`);
+      setOtpInput('');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to send OTP';
+      setModalAuthError(msg);
+      setError(msg);
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
+
+  const handleLocalAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!otpChallengeId) {
+      await requestOtpStep();
+      return;
+    }
+
+    setError(null);
+    setModalAuthError(null);
+    setAuthSubmitting(true);
+    try {
+      if (standaloneMode || (isNativeCapacitor() && !serverUrl.trim())) {
+        const u = await standaloneVerifyOtp(otpChallengeId, otpInput);
+        setAuthUser(u);
+        setShowAuthModal(false);
+        setAuthPassword('');
+        resetOtpFlow();
+        setNotice(authMode === 'signup' ? `OTP verified! Welcome, ${u.name}` : `OTP verified! Welcome back, ${u.name}`);
+        return;
+      }
+
+      const res = await fetch(apiUrl('/api/auth/verify-otp'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ challengeId: otpChallengeId, otp: otpInput }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || 'OTP verification failed');
       setAuthToken(data.token);
       setAuthUser(data.user);
       localStorage.setItem(AUTH_TOKEN_KEY, data.token);
       setShowAuthModal(false);
       setAuthPassword('');
+      resetOtpFlow();
       await refreshData(undefined, data.token);
-      setNotice(authMode === 'signup' ? `Signed up as ${data.user.name}!` : `Signed in as ${data.user.name}!`);
+      setNotice(authMode === 'signup' ? `OTP verified! Signed up as ${data.user.name}!` : `OTP verified! Welcome back, ${data.user.name}!`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Sign Up / Login failed');
+      const msg = err instanceof Error ? err.message : 'OTP verification failed';
+      setModalAuthError(msg);
+      setError(msg);
     } finally {
       setAuthSubmitting(false);
     }
@@ -1080,6 +1137,7 @@ export function App() {
     setAuthUser(null);
     localStorage.removeItem(AUTH_TOKEN_KEY);
     standaloneLogout();
+    resetOtpFlow();
     setNotice('Signed out.');
     refreshData(undefined, '').catch(() => {});
   };
@@ -2307,50 +2365,126 @@ export function App() {
                   <button
                     type="button"
                     className={`vs-btn ${authMode === 'signup' ? 'vs-btn-primary' : ''}`}
-                    onClick={() => setAuthMode('signup')}
+                    onClick={() => {
+                      setAuthMode('signup');
+                      resetOtpFlow();
+                    }}
                   >
                     Sign Up
                   </button>
                   <button
                     type="button"
                     className={`vs-btn ${authMode === 'login' ? 'vs-btn-primary' : ''}`}
-                    onClick={() => setAuthMode('login')}
+                    onClick={() => {
+                      setAuthMode('login');
+                      resetOtpFlow();
+                    }}
                   >
                     Log In
                   </button>
                 </div>
 
+                {modalAuthError && (
+                  <div
+                    style={{
+                      padding: '8px 10px',
+                      borderRadius: 8,
+                      background: 'rgba(239, 68, 68, 0.14)',
+                      border: '1px solid rgba(239, 68, 68, 0.4)',
+                      color: '#fca5a5',
+                      fontSize: 12,
+                    }}
+                  >
+                    {modalAuthError}
+                  </div>
+                )}
+
                 <form onSubmit={handleLocalAuthSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                  {authMode === 'signup' && (
-                    <input
-                      className="vs-input"
-                      placeholder="Full Name"
-                      value={authName}
-                      onChange={(e) => setAuthName(e.target.value)}
-                      required
-                    />
+                  {!otpChallengeId ? (
+                    <>
+                      {authMode === 'signup' && (
+                        <input
+                          className="vs-input"
+                          placeholder="Full Name"
+                          value={authName}
+                          onChange={(e) => setAuthName(e.target.value)}
+                          required
+                        />
+                      )}
+                      <input
+                        className="vs-input"
+                        type="email"
+                        placeholder="Email Address (e.g. name@gmail.com)"
+                        value={authEmail}
+                        onChange={(e) => setAuthEmail(e.target.value)}
+                        required
+                      />
+                      <input
+                        className="vs-input"
+                        type="password"
+                        placeholder="Password (min 4 characters)"
+                        value={authPassword}
+                        onChange={(e) => setAuthPassword(e.target.value)}
+                        minLength={4}
+                        required
+                      />
+                      <button type="submit" className="vs-btn vs-btn-primary" disabled={authSubmitting}>
+                        {authSubmitting ? <Loader2 size={15} className="spin" /> : <LogIn size={15} />}
+                        {authMode === 'signup' ? 'Send OTP & Sign Up' : 'Send OTP & Log In'}
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <div
+                        style={{
+                          padding: '10px 12px',
+                          borderRadius: 10,
+                          background: 'rgba(16, 185, 129, 0.12)',
+                          border: '1px solid rgba(16, 185, 129, 0.35)',
+                          fontSize: 12.5,
+                          color: '#6ee7b7',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 4,
+                        }}
+                      >
+                        <strong>{otpStatusMsg || `OTP sent to ${authEmail}`}</strong>
+                        {otpDelivery === 'local' && otpHintCode ? (
+                          <span>
+                            Your 6-digit OTP code:{' '}
+                            <strong style={{ color: '#ffffff', letterSpacing: '0.18em', fontSize: 15 }}>
+                              {otpHintCode}
+                            </strong>
+                          </span>
+                        ) : (
+                          <span>Check your email inbox (or spam) and enter the 6-digit code below.</span>
+                        )}
+                      </div>
+                      <input
+                        className="vs-input"
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={6}
+                        placeholder="Enter 6-digit OTP"
+                        style={{ textAlign: 'center', fontSize: 18, letterSpacing: '0.28em', fontWeight: 700 }}
+                        value={otpInput}
+                        onChange={(e) => setOtpInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                        required
+                      />
+                      <button type="submit" className="vs-btn vs-btn-primary" disabled={authSubmitting || otpInput.length < 4}>
+                        {authSubmitting ? <Loader2 size={15} className="spin" /> : <Check size={15} />}
+                        {authMode === 'signup' ? 'Verify OTP & Create Account' : 'Verify OTP & Log In'}
+                      </button>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                        <button type="button" className="vs-btn" style={{ flex: 1, fontSize: 12 }} disabled={authSubmitting} onClick={requestOtpStep}>
+                          Resend OTP
+                        </button>
+                        <button type="button" className="vs-btn" style={{ flex: 1, fontSize: 12 }} onClick={resetOtpFlow}>
+                          Change Email
+                        </button>
+                      </div>
+                    </>
                   )}
-                  <input
-                    className="vs-input"
-                    type="email"
-                    placeholder="Email Address (e.g. name@gmail.com)"
-                    value={authEmail}
-                    onChange={(e) => setAuthEmail(e.target.value)}
-                    required
-                  />
-                  <input
-                    className="vs-input"
-                    type="password"
-                    placeholder="Password (min 4 characters)"
-                    value={authPassword}
-                    onChange={(e) => setAuthPassword(e.target.value)}
-                    minLength={4}
-                    required
-                  />
-                  <button type="submit" className="vs-btn vs-btn-primary" disabled={authSubmitting}>
-                    {authSubmitting ? <Loader2 size={15} className="spin" /> : <LogIn size={15} />}
-                    {authMode === 'signup' ? 'Create Account' : 'Log In'}
-                  </button>
                 </form>
 
                 {googleConfigured && (

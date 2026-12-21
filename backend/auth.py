@@ -4,15 +4,18 @@ import hmac
 import json
 import os
 import secrets
+import smtplib
 import sqlite3
+import ssl
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from contextlib import closing
 from datetime import datetime, timezone
+from email.message import EmailMessage
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -20,6 +23,8 @@ from pydantic import BaseModel
 
 TOKEN_TTL_SECONDS = 60 * 60 * 24 * 30  # 30 days
 CHALLENGE_TTL_SECONDS = 600  # 10 minutes
+OTP_TTL_SECONDS = 300  # 5 minutes
+OTP_MAX_ATTEMPTS = 5
 
 
 def _b64u_encode(raw: bytes) -> str:
@@ -85,6 +90,20 @@ class CloudAuthManager:
                     challenge TEXT PRIMARY KEY,
                     token TEXT,
                     user_json TEXT,
+                    expires_at REAL NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS otp_challenges (
+                    id TEXT PRIMARY KEY,
+                    mode TEXT NOT NULL,
+                    email TEXT NOT NULL,
+                    name TEXT DEFAULT '',
+                    password_hash TEXT DEFAULT '',
+                    otp_hash TEXT NOT NULL,
+                    attempts INTEGER DEFAULT 0,
                     expires_at REAL NOT NULL
                 )
                 """
@@ -193,6 +212,190 @@ class CloudAuthManager:
             "provider": "local",
         }
 
+    def _otp_digest(self, challenge_id: str, otp: str) -> str:
+        return hmac.new(self.secret, f"{challenge_id}:{otp}".encode("utf-8"), hashlib.sha256).hexdigest()
+
+    @staticmethod
+    def _send_otp_email(email: str, otp: str, mode: str) -> Tuple[bool, str]:
+        smtp_host = os.getenv("SMTP_HOST", "").strip()
+        smtp_user = os.getenv("SMTP_USER", "").strip()
+        smtp_pass = os.getenv("SMTP_PASS", "").strip()
+        smtp_port = int(os.getenv("SMTP_PORT", "587").strip() or "587")
+        smtp_from = os.getenv("SMTP_FROM", smtp_user).strip() or "noreply@vocalpulse.local"
+
+        if not (smtp_host and smtp_user and smtp_pass):
+            return False, "local"
+
+        action_word = "Sign Up" if mode == "signup" else "Log In"
+        msg = EmailMessage()
+        msg["Subject"] = f"VocalPulse AI — Your {action_word} OTP Code: {otp}"
+        msg["From"] = smtp_from
+        msg["To"] = email
+        msg.set_content(
+            f"Hello,\n\nYour 6-digit OTP verification code for VocalPulse AI ({action_word}) is:\n\n"
+            f"    {otp}\n\nThis code expires in 5 minutes.\n"
+        )
+        ctx = ssl.create_default_context()
+        if smtp_port == 465:
+            with smtplib.SMTP_SSL(smtp_host, smtp_port, context=ctx, timeout=12) as server:
+                server.login(smtp_user, smtp_pass)
+                server.send_message(msg)
+        else:
+            with smtplib.SMTP(smtp_host, smtp_port, timeout=12) as server:
+                server.starttls(context=ctx)
+                server.login(smtp_user, smtp_pass)
+                server.send_message(msg)
+        return True, "email"
+
+    def request_otp(self, mode: str, name: str, email: str, password: str) -> Dict[str, Any]:
+        clean_mode = (mode or "signup").strip().lower()
+        if clean_mode not in ("signup", "login"):
+            raise HTTPException(status_code=400, detail="Mode must be signup or login.")
+
+        clean_email = email.strip().lower()
+        clean_name = name.strip() or clean_email.split("@")[0]
+        if "@" not in clean_email or "." not in clean_email.split("@", 1)[-1]:
+            raise HTTPException(status_code=400, detail="Please enter a valid email address.")
+        if len(password) < 4:
+            raise HTTPException(status_code=400, detail="Password must be at least 4 characters.")
+
+        pw_hash = ""
+        with closing(self._connect()) as conn, conn:
+            conn.execute("DELETE FROM otp_challenges WHERE expires_at < ?", (time.time(),))
+            existing = conn.execute("SELECT * FROM users WHERE lower(email) = ?", (clean_email,)).fetchone()
+            if clean_mode == "signup":
+                if existing:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="An account with this email already exists. Please switch to Log In.",
+                    )
+                pw_hash = self._hash_password(password)
+            else:
+                if not existing or not existing["password_hash"]:
+                    raise HTTPException(
+                        status_code=401,
+                        detail="Account not found or uses Google Sign-In. Please Sign Up first.",
+                    )
+                if not self._verify_password(password, existing["password_hash"]):
+                    raise HTTPException(status_code=401, detail="Incorrect password.")
+                clean_name = existing["name"]
+
+            challenge_id = "otp_" + secrets.token_hex(12)
+            otp_code = f"{secrets.randbelow(900000) + 100000}"
+            otp_hash = self._otp_digest(challenge_id, otp_code)
+            expires_at = time.time() + OTP_TTL_SECONDS
+
+            conn.execute(
+                """
+                INSERT INTO otp_challenges (id, mode, email, name, password_hash, otp_hash, attempts, expires_at)
+                VALUES (?, ?, ?, ?, ?, ?, 0, ?)
+                """,
+                (challenge_id, clean_mode, clean_email, clean_name, pw_hash, otp_hash, expires_at),
+            )
+            conn.commit()
+
+        print(f"[VocalPulse OTP] {clean_mode.upper()} for {clean_email} -> {otp_code}")
+
+        delivery = "local"
+        try:
+            sent, delivery = self._send_otp_email(clean_email, otp_code, clean_mode)
+            if not sent:
+                delivery = "local"
+        except Exception as exc:
+            delivery = "local"
+            print(f"[VocalPulse OTP] SMTP send fallback to local mode: {exc}")
+
+        res: Dict[str, Any] = {
+            "ok": True,
+            "challengeId": challenge_id,
+            "email": clean_email,
+            "mode": clean_mode,
+            "delivery": delivery,
+            "expiresInSec": OTP_TTL_SECONDS,
+            "message": (
+                f"6-digit OTP sent to {clean_email}."
+                if delivery == "email"
+                else f"Verification OTP generated for {clean_email}."
+            ),
+        }
+        if delivery != "email":
+            res["devOtp"] = otp_code
+        return res
+
+    def verify_otp(self, challenge_id: str, otp: str) -> Dict[str, Any]:
+        clean_id = challenge_id.strip()
+        clean_otp = otp.strip()
+        if not clean_otp or len(clean_otp) < 4:
+            raise HTTPException(status_code=400, detail="Please enter the 6-digit OTP code.")
+
+        now = time.time()
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+        with closing(self._connect()) as conn, conn:
+            row = conn.execute("SELECT * FROM otp_challenges WHERE id = ?", (clean_id,)).fetchone()
+            if not row:
+                raise HTTPException(status_code=400, detail="OTP session not found or already used. Please request a new OTP.")
+            if float(row["expires_at"]) < now:
+                conn.execute("DELETE FROM otp_challenges WHERE id = ?", (clean_id,))
+                conn.commit()
+                raise HTTPException(status_code=400, detail="OTP expired. Please request a new OTP.")
+
+            attempts = int(row["attempts"] or 0)
+            if attempts >= OTP_MAX_ATTEMPTS:
+                conn.execute("DELETE FROM otp_challenges WHERE id = ?", (clean_id,))
+                conn.commit()
+                raise HTTPException(status_code=429, detail="Too many wrong OTP attempts. Please request a new OTP.")
+
+            expected_hash = self._otp_digest(clean_id, clean_otp)
+            if not hmac.compare_digest(expected_hash, row["otp_hash"]):
+                new_attempts = attempts + 1
+                conn.execute("UPDATE otp_challenges SET attempts = ? WHERE id = ?", (new_attempts, clean_id))
+                conn.commit()
+                left = max(0, OTP_MAX_ATTEMPTS - new_attempts)
+                raise HTTPException(status_code=400, detail=f"Invalid OTP code. {left} attempt(s) remaining.")
+
+            mode = row["mode"]
+            email = row["email"]
+            name = row["name"] or email.split("@")[0]
+            pw_hash = row["password_hash"]
+
+            if mode == "signup":
+                existing = conn.execute("SELECT id FROM users WHERE lower(email) = ?", (email,)).fetchone()
+                if existing:
+                    conn.execute("DELETE FROM otp_challenges WHERE id = ?", (clean_id,))
+                    conn.commit()
+                    raise HTTPException(status_code=409, detail="Account already exists. Please Log In.")
+                local_sub = f"local:{email}"
+                user_id = "u_" + hashlib.sha256(local_sub.encode("utf-8")).hexdigest()[:16]
+                conn.execute(
+                    """
+                    INSERT INTO users (id, google_sub, email, name, picture, password_hash, provider, created_at, last_login)
+                    VALUES (?, ?, ?, ?, '', ?, 'local', ?, ?)
+                    """,
+                    (user_id, local_sub, email, name, pw_hash, now_iso, now_iso),
+                )
+                user = {"id": user_id, "email": email, "name": name, "picture": "", "provider": "local"}
+            else:
+                u_row = conn.execute("SELECT * FROM users WHERE lower(email) = ?", (email,)).fetchone()
+                if not u_row:
+                    conn.execute("DELETE FROM otp_challenges WHERE id = ?", (clean_id,))
+                    conn.commit()
+                    raise HTTPException(status_code=404, detail="Account not found.")
+                conn.execute("UPDATE users SET last_login = ? WHERE id = ?", (now_iso, u_row["id"]))
+                user = {
+                    "id": u_row["id"],
+                    "email": u_row["email"],
+                    "name": u_row["name"],
+                    "picture": u_row["picture"] or "",
+                    "provider": "local",
+                }
+
+            conn.execute("DELETE FROM otp_challenges WHERE id = ?", (clean_id,))
+            conn.commit()
+
+        token = self.issue_user_session(user)
+        return {"token": token, "user": user}
+
     def upsert_google_user(self, sub: str, email: str, name: str, picture: str = "") -> Dict[str, Any]:
         now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
         with closing(self._connect()) as conn, conn:
@@ -294,6 +497,18 @@ class LoginRequest(BaseModel):
     password: str
 
 
+class OtpRequestModel(BaseModel):
+    mode: str = "signup"
+    name: str = ""
+    email: str
+    password: str
+
+
+class OtpVerifyModel(BaseModel):
+    challengeId: str
+    otp: str
+
+
 def _http_post_form(url: str, data: Dict[str, str]) -> Dict[str, Any]:
     encoded = urllib.parse.urlencode(data).encode("utf-8")
     req = urllib.request.Request(
@@ -338,6 +553,14 @@ def build_auth_router(auth: CloudAuthManager) -> APIRouter:
         if not user:
             raise HTTPException(status_code=401, detail="Not signed in")
         return {"user": user}
+
+    @router.post("/request-otp")
+    def request_otp_endpoint(req: OtpRequestModel):
+        return auth.request_otp(req.mode, req.name, req.email, req.password)
+
+    @router.post("/verify-otp")
+    def verify_otp_endpoint(req: OtpVerifyModel):
+        return auth.verify_otp(req.challengeId, req.otp)
 
     @router.post("/signup")
     def local_signup(req: SignupRequest):

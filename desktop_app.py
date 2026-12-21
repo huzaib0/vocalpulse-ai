@@ -1260,15 +1260,15 @@ class VoxCraftDesktopApp(QMainWindow):
 
     def _open_cloud_account_dialog(self):
         dlg = QDialog(self)
-        dlg.setWindowTitle("VocalPulse AI — Local Sign Up & Account")
-        dlg.resize(440, 340)
+        dlg.setWindowTitle("VocalPulse AI — Local Sign Up & OTP Verification")
+        dlg.resize(450, 420)
         lay = QVBoxLayout(dlg)
 
         user = self.cloud_session.get("user")
         status_lbl = QLabel(
             f"Signed in as: {user['name']} ({user['email']})"
             if user
-            else "Create a local account or log in (runs 100% locally on your PC)."
+            else "Create a local account or log in with 6-digit OTP verification."
         )
         status_lbl.setWordWrap(True)
         lay.addWidget(status_lbl)
@@ -1289,44 +1289,77 @@ class VoxCraftDesktopApp(QMainWindow):
         pw_input.setPlaceholderText("Password")
         lay.addWidget(pw_input)
 
+        otp_hint_lbl = QLabel("")
+        otp_hint_lbl.setWordWrap(True)
+        otp_hint_lbl.setStyleSheet("color: #6ee7b7; font-weight: 700;")
+        otp_hint_lbl.setVisible(False)
+        lay.addWidget(otp_hint_lbl)
+
+        otp_lbl = QLabel("6-Digit OTP Verification Code:")
+        otp_lbl.setVisible(False)
+        lay.addWidget(otp_lbl)
+
+        otp_input = QLineEdit("")
+        otp_input.setMaxLength(6)
+        otp_input.setPlaceholderText("Enter 6-digit OTP")
+        otp_input.setVisible(False)
+        lay.addWidget(otp_input)
+
         btn_row = QHBoxLayout()
-        signup_btn = QPushButton("Sign Up")
+        signup_btn = QPushButton("Send OTP (Sign Up)")
         signup_btn.setObjectName("PrimaryBtn")
-        login_btn = QPushButton("Log In")
+        login_btn = QPushButton("Send OTP (Log In)")
+        verify_btn = QPushButton("Verify OTP")
+        verify_btn.setObjectName("PrimaryBtn")
+        verify_btn.setVisible(False)
         signout_btn = QPushButton("Sign Out")
         signout_btn.setVisible(bool(user))
         close_btn = QPushButton("Close")
         btn_row.addWidget(signup_btn)
         btn_row.addWidget(login_btn)
+        btn_row.addWidget(verify_btn)
         btn_row.addWidget(signout_btn)
         btn_row.addWidget(close_btn)
         lay.addLayout(btn_row)
 
-        def on_signup():
-            try:
-                u = backend_app.auth_manager.signup_local_user(
-                    name_input.text().strip(), email_input.text().strip(), pw_input.text()
-                )
-                tok = backend_app.auth_manager.issue_user_session(u)
-                self.cloud_session["token"] = tok
-                self.cloud_session["user"] = u
-                self._save_cloud_session()
-                status_lbl.setText(f"Account created! Signed in as: {u['name']} ({u['email']})")
-                signout_btn.setVisible(True)
-            except Exception as exc:
-                QMessageBox.warning(dlg, "Sign Up", getattr(exc, "detail", str(exc)))
+        otp_state = {"challenge_id": ""}
 
-        def on_login():
+        def start_otp(mode: str):
             try:
-                u = backend_app.auth_manager.login_local_user(email_input.text().strip(), pw_input.text())
-                tok = backend_app.auth_manager.issue_user_session(u)
-                self.cloud_session["token"] = tok
+                res = backend_app.auth_manager.request_otp(
+                    mode, name_input.text().strip(), email_input.text().strip(), pw_input.text()
+                )
+                otp_state["challenge_id"] = res["challengeId"]
+                hint = res.get("devOtp")
+                otp_hint_lbl.setText(
+                    f"{res['message']} | Verification Code: {hint}" if hint else res["message"]
+                )
+                otp_hint_lbl.setVisible(True)
+                otp_lbl.setVisible(True)
+                otp_input.clear()
+                otp_input.setVisible(True)
+                verify_btn.setVisible(True)
+            except Exception as exc:
+                QMessageBox.warning(dlg, "OTP Request", getattr(exc, "detail", str(exc)))
+
+        def on_verify_otp():
+            if not otp_state["challenge_id"]:
+                return
+            try:
+                res = backend_app.auth_manager.verify_otp(otp_state["challenge_id"], otp_input.text())
+                u = res["user"]
+                self.cloud_session["token"] = res["token"]
                 self.cloud_session["user"] = u
                 self._save_cloud_session()
-                status_lbl.setText(f"Welcome back! Signed in as: {u['name']} ({u['email']})")
+                status_lbl.setText(f"OTP verified! Signed in as: {u['name']} ({u['email']})")
+                otp_state["challenge_id"] = ""
+                otp_hint_lbl.setVisible(False)
+                otp_lbl.setVisible(False)
+                otp_input.setVisible(False)
+                verify_btn.setVisible(False)
                 signout_btn.setVisible(True)
             except Exception as exc:
-                QMessageBox.warning(dlg, "Log In", getattr(exc, "detail", str(exc)))
+                QMessageBox.warning(dlg, "OTP Verification", getattr(exc, "detail", str(exc)))
 
         def on_signout():
             self.cloud_session["token"] = ""
@@ -1336,8 +1369,9 @@ class VoxCraftDesktopApp(QMainWindow):
             signout_btn.setVisible(False)
 
         close_btn.clicked.connect(dlg.accept)
-        signup_btn.clicked.connect(on_signup)
-        login_btn.clicked.connect(on_login)
+        signup_btn.clicked.connect(lambda: start_otp("signup"))
+        login_btn.clicked.connect(lambda: start_otp("login"))
+        verify_btn.clicked.connect(on_verify_otp)
         signout_btn.clicked.connect(on_signout)
         dlg.exec()
 

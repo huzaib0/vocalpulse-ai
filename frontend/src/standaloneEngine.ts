@@ -124,6 +124,134 @@ async function hashPass(password: string): Promise<string> {
   return btoa(password);
 }
 
+const LOCAL_OTP_CHALLENGES_KEY = 'vocalpulse_local_otp_v1';
+
+interface StandaloneOtpRecord {
+  id: string;
+  mode: 'signup' | 'login';
+  name: string;
+  email: string;
+  pw: string;
+  otp: string;
+  attempts: number;
+  expiresAt: number;
+}
+
+export async function standaloneRequestOtp(
+  mode: 'signup' | 'login',
+  name: string,
+  email: string,
+  password: string
+): Promise<{ challengeId: string; email: string; mode: 'signup' | 'login'; delivery: 'local'; devOtp: string; message: string }> {
+  const cleanEmail = email.trim().toLowerCase();
+  const cleanName = name.trim() || cleanEmail.split('@')[0];
+  if (!cleanEmail.includes('@') || !cleanEmail.split('@')[1]?.includes('.')) {
+    throw new Error('Please enter a valid email address.');
+  }
+  if (password.length < 4) {
+    throw new Error('Password must be at least 4 characters.');
+  }
+
+  const rawAcc = localStorage.getItem(LOCAL_USERS_KEY);
+  const accounts: Array<LocalUser & { pw: string }> = rawAcc ? JSON.parse(rawAcc) : [];
+  const pw = await hashPass(password);
+
+  if (mode === 'signup') {
+    if (accounts.some((a) => a.email === cleanEmail)) {
+      throw new Error('Account already exists with this email. Please Log In.');
+    }
+  } else {
+    const found = accounts.find((a) => a.email === cleanEmail);
+    if (!found) {
+      throw new Error('No local account found for this email. Please Sign Up first.');
+    }
+    if (found.pw !== pw) {
+      throw new Error('Incorrect password.');
+    }
+  }
+
+  const challengeId = `otp_${Math.random().toString(16).slice(2, 14)}`;
+  const otp = String(Math.floor(100000 + Math.random() * 900000));
+  const rawOtp = localStorage.getItem(LOCAL_OTP_CHALLENGES_KEY);
+  const map: Record<string, StandaloneOtpRecord> = rawOtp ? JSON.parse(rawOtp) : {};
+  const now = Date.now();
+  for (const k of Object.keys(map)) {
+    if (map[k].expiresAt < now) delete map[k];
+  }
+  map[challengeId] = {
+    id: challengeId,
+    mode,
+    name: cleanName,
+    email: cleanEmail,
+    pw,
+    otp,
+    attempts: 0,
+    expiresAt: now + 5 * 60 * 1000,
+  };
+  localStorage.setItem(LOCAL_OTP_CHALLENGES_KEY, JSON.stringify(map));
+
+  return {
+    challengeId,
+    email: cleanEmail,
+    mode,
+    delivery: 'local',
+    devOtp: otp,
+    message: `Verification OTP generated for ${cleanEmail}.`,
+  };
+}
+
+export async function standaloneVerifyOtp(challengeId: string, otpInput: string): Promise<LocalUser> {
+  const cleanOtp = otpInput.trim();
+  if (!cleanOtp || cleanOtp.length < 4) {
+    throw new Error('Please enter the 6-digit OTP code.');
+  }
+  const rawOtp = localStorage.getItem(LOCAL_OTP_CHALLENGES_KEY);
+  const map: Record<string, StandaloneOtpRecord> = rawOtp ? JSON.parse(rawOtp) : {};
+  const rec = map[challengeId];
+  if (!rec || rec.expiresAt < Date.now()) {
+    delete map[challengeId];
+    localStorage.setItem(LOCAL_OTP_CHALLENGES_KEY, JSON.stringify(map));
+    throw new Error('OTP expired or not found. Please request a new OTP.');
+  }
+  if (rec.otp !== cleanOtp) {
+    rec.attempts += 1;
+    if (rec.attempts >= 5) {
+      delete map[challengeId];
+      localStorage.setItem(LOCAL_OTP_CHALLENGES_KEY, JSON.stringify(map));
+      throw new Error('Too many wrong OTP attempts. Please request a new OTP.');
+    }
+    map[challengeId] = rec;
+    localStorage.setItem(LOCAL_OTP_CHALLENGES_KEY, JSON.stringify(map));
+    throw new Error(`Invalid OTP code. ${5 - rec.attempts} attempt(s) remaining.`);
+  }
+
+  delete map[challengeId];
+  localStorage.setItem(LOCAL_OTP_CHALLENGES_KEY, JSON.stringify(map));
+
+  const rawAcc = localStorage.getItem(LOCAL_USERS_KEY);
+  const accounts: Array<LocalUser & { pw: string }> = rawAcc ? JSON.parse(rawAcc) : [];
+  let user: LocalUser;
+  if (rec.mode === 'signup') {
+    if (accounts.some((a) => a.email === rec.email)) {
+      throw new Error('Account already exists with this email. Please Log In.');
+    }
+    user = {
+      id: `local_${Math.random().toString(16).slice(2, 12)}`,
+      email: rec.email,
+      name: rec.name,
+      provider: 'local',
+    };
+    accounts.push({ ...user, pw: rec.pw });
+    localStorage.setItem(LOCAL_USERS_KEY, JSON.stringify(accounts));
+  } else {
+    const found = accounts.find((a) => a.email === rec.email);
+    if (!found) throw new Error('Account not found.');
+    user = { id: found.id, email: found.email, name: found.name, provider: 'local' };
+  }
+  localStorage.setItem(LOCAL_SESSION_USER_KEY, JSON.stringify(user));
+  return user;
+}
+
 export async function standaloneSignup(name: string, email: string, password: string): Promise<LocalUser> {
   const cleanEmail = email.trim().toLowerCase();
   const cleanName = name.trim() || cleanEmail.split('@')[0];
