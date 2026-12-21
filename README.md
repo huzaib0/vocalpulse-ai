@@ -1,6 +1,8 @@
-# VocalPulse AI — Human Voice Studio (Cloud + Google Sign-In + Mobile & Desktop)
+# VocalPulse AI — Human Voice Studio (Published by Huzaib)
 
-Realistic human-like AI speech synthesis, Hindi & multilingual voices, instant voice cloning, AI voice design, multi-speaker dialogue studio, and Google account cloud sync.
+> **Publisher:** Huzaib · **Repository:** https://github.com/huzaib0/vocalpulse-ai
+
+Realistic human-like AI speech synthesis, Hindi & multilingual voices, instant voice cloning, AI voice design, multi-speaker dialogue studio, 2-step OTP authentication, and Google account cloud sync.
 
 ---
 

@@ -95,11 +95,11 @@ SCRIPT_PRESETS = [
 ]
 
 TONE_PRESETS = [
-    ("Natural", 0, 0),
-    ("Warm & Calm", -8, -4),
-    ("Energetic", 12, 6),
-    ("Deep Doc", -10, -10),
-    ("Fast Shorts", 18, 2),
+    ("Natural", -2, 0),
+    ("Warm & Calm", -6, 0),
+    ("Energetic", 6, 1),
+    ("Deep Doc", -8, -2),
+    ("Fast Shorts", 10, 0),
 ]
 
 ACCENT_OPTIONS = ["Hindi", "Indian English", "American", "British", "Urdu", "Australian"]
@@ -225,7 +225,7 @@ QLabel#SectionTitle {
 class VoxCraftDesktopApp(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("VocalPulse AI — Human Voice Studio (Desktop App)")
+        self.setWindowTitle("VocalPulse AI — Human Voice Studio by Huzaib")
         self.resize(1160, 760)
         self.setMinimumSize(860, 600)
 
@@ -275,7 +275,7 @@ class VoxCraftDesktopApp(QMainWindow):
 
         logo = QLabel("VocalPulse")
         logo.setStyleSheet("font-size: 18px; font-weight: 900; color: #ffffff;")
-        sub = QLabel("Voice Studio")
+        sub = QLabel("Published by Huzaib")
         sub.setObjectName("Muted")
         sb_layout.addWidget(logo)
         sb_layout.addWidget(sub)

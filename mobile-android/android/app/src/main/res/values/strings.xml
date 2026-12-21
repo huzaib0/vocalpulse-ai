@@ -1,7 +1,8 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
     <string name="app_name">VocalPulse AI</string>
-    <string name="title_activity_main">VocalPulse AI</string>
+    <string name="title_activity_main">VocalPulse AI — by Huzaib</string>
+    <string name="publisher_name">Huzaib</string>
     <string name="package_name">com.vocalpulse.voicestudio</string>
     <string name="custom_url_scheme">com.vocalpulse.voicestudio</string>
 </resources>

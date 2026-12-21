@@ -284,74 +284,76 @@ def apply_dsp_to_mp3(
     quality: str = "medium",
     style: str = "natural",
 ) -> None:
-    """Apply ElevenLabs-grade studio mastering: 44.1kHz warmth, de-box EQ, air silk, compression & bitrate scaling."""
+    """Apply organic ElevenLabs-style studio mastering without metallic/robotic pitch-warp artifacts."""
     q = (quality or "medium").lower()
     if q == "low":
         shutil.copyfile(input_mp3, output_mp3)
         return
 
     s = (style or "natural").lower()
-    extra_bass = 0.8
-    extra_treble = 1.0
-    debox_db = -0.9
+    extra_bass = 1.0
+    deharsh_db = -0.6
     air_db = 0.6
     bitrate = "160k"
     if q == "high":
-        extra_bass = 1.5
-        extra_treble = 1.5
-        debox_db = -1.6
-        air_db = 1.3
+        extra_bass = 1.6
+        deharsh_db = -0.9
+        air_db = 0.9
         bitrate = "192k"
     elif q == "ultra":
-        extra_bass = 2.2
-        extra_treble = 1.8
-        debox_db = -2.0
-        air_db = 1.8
+        extra_bass = 2.1
+        deharsh_db = -1.2
+        air_db = 1.1
         bitrate = "320k"
 
     if "warm" in s or "doc" in s or "cinema" in s:
-        extra_bass += 0.9
-        air_db = max(0.4, air_db - 0.3)
+        extra_bass += 0.8
+        deharsh_db -= 0.3
+        air_db = max(0.3, air_db - 0.3)
     elif "energetic" in s or "promo" in s or "shorts" in s:
-        extra_treble += 0.8
-        air_db += 0.6
+        air_db += 0.5
 
-    eff_bass = bass_db + extra_bass
-    eff_treble = treble_db + extra_treble
-    eff_reverb = reverb or (q == "ultra" and abs(bass_db) >= 1.5)
+    eff_bass = max(-3.0, min(5.5, bass_db + extra_bass))
+    eff_presence = max(-2.5, min(3.5, treble_db * 0.45 + 0.6))
 
     ffmpeg_bin = find_ffmpeg()
     if not ffmpeg_bin:
         shutil.copyfile(input_mp3, output_mp3)
         return
 
-    filters = ["aresample=44100"]
+    # High-precision polyphase resample keeps neural vocal formants pure & organic
+    filters = ["aresample=44100:resampler=soxr"]
 
-    # Formant / vocal tract depth shift preserving tempo
-    if abs(formant_shift) > 0.01:
-        factor = max(0.84, min(1.18, 1.0 + formant_shift))
+    # Only warp formants on strong custom Voice Design requests (never on normal speech presets)
+    if abs(formant_shift) >= 0.09:
+        factor = max(0.86, min(1.15, 1.0 + formant_shift))
         sr = 44100
         new_sr = int(sr * factor)
         tempo = max(0.5, min(2.0, 1.0 / factor))
-        filters.append(f"asetrate={new_sr},aresample={sr},atempo={tempo:.4f}")
+        filters.append(f"asetrate={new_sr},aresample={sr}:resampler=soxr,atempo={tempo:.4f}")
 
-    # Sub-rumble clean + remove synthetic mid-boxiness
-    filters.append("highpass=f=68")
-    filters.append(f"equalizer=f=360:width_type=o:width=1.1:g={debox_db:.1f}")
+    # Clean sub-rumble & ultrasonic MP3 harshness so speech sounds like a real close condenser mic
+    filters.append("highpass=f=65")
+    filters.append("lowpass=f=12500")
 
-    # Close-mic chest resonance & silky presence
+    # Remove nasal/synthetic boxy resonance (380Hz) & neural metallic bite (2.8kHz)
+    filters.append("equalizer=f=380:width_type=o:width=1.3:g=-1.5")
+    filters.append(f"equalizer=f=2800:width_type=o:width=1.4:g={deharsh_db:.1f}")
+
+    # Natural close-mic chest warmth & smooth organic intelligibility
     if abs(eff_bass) > 0.2:
-        filters.append(f"lowshelf=f=150:g={eff_bass:.1f}")
-    if abs(eff_treble) > 0.2:
-        filters.append(f"equalizer=f=3200:width_type=o:width=1.3:g={eff_treble:.1f}")
+        filters.append(f"lowshelf=f=135:g={eff_bass:.1f}")
+    if abs(eff_presence) > 0.2:
+        filters.append(f"equalizer=f=1750:width_type=o:width=1.5:g={eff_presence:.1f}")
     if air_db > 0.2:
-        filters.append(f"highshelf=f=8500:g={air_db:.1f}")
+        filters.append(f"highshelf=f=7500:g={air_db:.1f}")
 
-    if eff_reverb:
-        filters.append("aecho=0.8:0.88:22:0.11")
+    # Subtle diffuse room ambience only when explicitly requested (never single-tap comb echo)
+    if reverb:
+        filters.append("aecho=0.88:0.78:37|53:0.04|0.025")
 
-    # Studio condenser vocal glue & peak protection
-    filters.append("acompressor=threshold=-19dB:ratio=2.6:attack=12:release=140:makeup=1.5")
+    # Soft-knee warm vocal compressor preserves natural breaths & consonants
+    filters.append("acompressor=threshold=-21dB:ratio=2.2:attack=18:release=180:knee=4:makeup=1.4")
     filters.append("alimiter=limit=0.95")
 
     cmd = [

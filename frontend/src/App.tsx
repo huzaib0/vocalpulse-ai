@@ -150,11 +150,11 @@ const SCRIPT_PRESETS = [
 ];
 
 const TONE_PRESETS = [
-  { label: 'Natural', rate: 0, pitch: 0 },
-  { label: 'Warm & Calm', rate: -8, pitch: -4 },
-  { label: 'Energetic Promo', rate: 12, pitch: 6 },
-  { label: 'Deep Documentary', rate: -10, pitch: -10 },
-  { label: 'Fast Shorts', rate: 18, pitch: 2 },
+  { label: 'Natural', rate: -2, pitch: 0 },
+  { label: 'Warm & Calm', rate: -6, pitch: 0 },
+  { label: 'Energetic Promo', rate: 6, pitch: 1 },
+  { label: 'Deep Documentary', rate: -8, pitch: -2 },
+  { label: 'Fast Shorts', rate: 10, pitch: 0 },
 ];
 
 const DESIGN_PROMPTS = [
@@ -1201,7 +1201,7 @@ export function App() {
           </div>
           <div>
             <div style={{ fontWeight: 800, fontSize: 15, letterSpacing: '-0.02em' }}>VocalPulse</div>
-            <div style={{ fontSize: 10.5, color: '#8e8e98' }}>Voice Studio</div>
+            <div style={{ fontSize: 10.5, color: '#8e8e98' }}>by Huzaib</div>
           </div>
         </div>
 
@@ -1290,7 +1290,7 @@ export function App() {
           </strong>
           <span className="vs-chip" style={{ fontSize: 11 }}>
             <span style={{ display: 'inline-block', width: 6, height: 6, borderRadius: 999, background: '#22c55e', marginRight: 6 }} />
-            {standaloneMode ? 'On-Device Local' : 'Local Studio'}
+            {standaloneMode ? 'On-Device Local' : 'Local Studio'} • by Huzaib
           </span>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -2632,6 +2632,7 @@ export function App() {
                 <strong style={{ color: '#fafafa' }}>Where your MP3 files save:</strong>
                 <div>• On Laptop: <code>{networkInfo?.outputsDir || 'voice-studio/outputs'}</code></div>
                 <div>• On Mobile or Laptop browser: Click <strong>MP3</strong> in the bottom player or History tab to save to your device Downloads folder.</div>
+                <div style={{ marginTop: 6, color: '#d4d4d8' }}>Publisher: <strong>Huzaib</strong></div>
               </div>
             </div>
           </div>
