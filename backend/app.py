@@ -467,12 +467,44 @@ def make_cache_key(
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
 
 
+_HINGLISH_WORDS_RE = re.compile(
+    r"\b(?:kya|hai|hain|nahi|nhi|abhi|abi|bhi|aaj|kal|aur|kaise|dosto|yaar|bhai|karo|krna|hota|hoti|chahiye|jaha|waha|hum|tum|mera|meri|tera|baat|bahut|accha|achha|theek|teekh|tkh|lekin|kyunki|sirf|wala|wali|liye|apne|apna|samajh|sunie|kahaani|kahani|namaste|namaskar)\b",
+    re.IGNORECASE,
+)
+
+
 def detect_script(text: str) -> str:
     if re.search(r"[\u0900-\u097F]", text):
         return "devanagari"
     if re.search(r"[\u0600-\u06FF]", text):
         return "arabic"
+    if len(_HINGLISH_WORDS_RE.findall(text)) >= 2:
+        return "hinglish"
     return "latin"
+
+
+def normalize_text_for_speech(text: str) -> str:
+    """Fix spacing/line-break punctuation and tricky compound names so TTS pauses and pronounces naturally."""
+    t = text.replace("\r\n", "\n").strip()
+    # Fix missing period at end of non-empty lines followed by newline so paragraph breaks pause naturally
+    lines = []
+    for raw_line in t.split("\n"):
+        ln = raw_line.strip()
+        if not ln:
+            continue
+        if ln[-1] not in ".!?।؟…,;:—-":
+            ln = ln + "."
+        lines.append(ln)
+    t = " ".join(lines) if lines else t
+    # Normalize missing spaces after commas/periods before words (preserves decimals like 2.5 or URLs)
+    t = re.sub(r",([^\s\d])", r", \1", t)
+    t = re.sub(r"(?<=[A-Za-z\u0900-\u097F])\.(?=[A-Za-z\u0900-\u097F])", ". ", t)
+    # Prevent multi-dots from causing long stalls
+    t = re.sub(r"\.{2,}", ", ", t)
+    # Improve pronunciation of camelCase / tech tokens
+    t = re.sub(r"\bVocalPulse\b", "Vocal Pulse", t, flags=re.IGNORECASE)
+    t = re.sub(r"\s{2,}", " ", t).strip()
+    return t
 
 
 def resolve_safe_edge_params(
@@ -483,9 +515,9 @@ def resolve_safe_edge_params(
     custom_voices_file: Optional[Path] = None,
 ) -> Tuple[str, int, int, Optional[dict], str]:
     """
-    Resolve profile + prevent Edge TTS failures:
-    - Auto-routes Devanagari Hindi text on English-only voices to Hindi Neural voice.
-    - Auto-routes Urdu/Arabic script to Urdu Neural voice.
+    Resolve profile + authentic native pronunciation:
+    - Routes Devanagari & Roman-Hindi/Hinglish on Hindi/Multilingual presets to native Indian Hindi Neural voices so Hindi words pronounce authentically instead of with a US accent.
+    - Routes Urdu/Arabic script to Urdu Neural voice.
     - Prevents 1006 ConnectionClosedBeforeAudio by keeping SSML pitch=0 on Multilingual/Expressive voices.
     """
     profile = get_voice_profile(voice_id, custom_voices_file=custom_voices_file)
@@ -505,11 +537,19 @@ def resolve_safe_edge_params(
     )
 
     if script == "devanagari":
-        if not base_voice.startswith("hi-") and "Multilingual" not in base_voice:
+        # Native Indian Hindi Neural pronounces Hindi accurately instead of American-accented Multilingual
+        if not base_voice.startswith("hi-"):
             base_voice = "hi-IN-SwaraNeural" if is_female else "hi-IN-MadhurNeural"
             label = f"{label} → Hindi"
+    elif script == "hinglish" and (
+        (profile and profile.get("accent", "").startswith("hi"))
+        or "Multilingual" in base_voice
+        or voice_id.startswith("preset_hi_")
+    ):
+        if not base_voice.startswith(("hi-", "en-IN")):
+            base_voice = "en-IN-NeerjaExpressiveNeural" if is_female else "hi-IN-MadhurNeural"
     elif script == "arabic":
-        if not base_voice.startswith(("ur-", "ar-")) and "Multilingual" not in base_voice:
+        if not base_voice.startswith(("ur-", "ar-")):
             base_voice = "ur-IN-GulNeural" if is_female else "ur-IN-SalmanNeural"
             label = f"{label} → Urdu"
 
@@ -520,24 +560,19 @@ def resolve_safe_edge_params(
     return base_voice, eff_rate, eff_pitch, profile, label
 
 
-def split_into_fast_chunks(text: str, max_chars: int = 240, sentence_mode: bool = False) -> List[str]:
+def split_into_fast_chunks(text: str, max_chars: int = 1100, sentence_mode: bool = False) -> List[str]:
+    """Keep paragraphs cohesive up to 1100 chars in one neural call for smooth prosody; never split mid-abbreviation/decimal."""
     cleaned = text.strip()
-    if not sentence_mode and len(cleaned) <= max_chars:
+    if len(cleaned) <= max_chars and not sentence_mode:
         return [cleaned]
-    sentences = [s.strip() for s in re.split(r"(?<=[.!?।؟…])\s+|\n+", cleaned) if s.strip()]
-    if sentence_mode and sentences:
-        out: List[str] = []
-        for s in sentences:
-            if len(s) <= max_chars:
-                out.append(s)
-            else:
-                out.extend(split_into_fast_chunks(s, max_chars=max_chars, sentence_mode=False))
-        return out or [cleaned]
+    sentences = [
+        s.strip()
+        for s in re.split(r"(?<!\bMr)(?<!\bMrs)(?<!\bMs)(?<!\bDr)(?<![0-9])(?<=[.!?।؟…])\s+", cleaned)
+        if s.strip()
+    ]
     chunks: List[str] = []
     current = ""
     for sent in sentences:
-        if not sent:
-            continue
         if len(current) + len(sent) + 1 <= max_chars:
             current = f"{current} {sent}".strip()
         else:
@@ -550,7 +585,7 @@ def split_into_fast_chunks(text: str, max_chars: int = 240, sentence_mode: bool 
 
 
 async def synth_raw_bytes(text: str, voice: str, rate: int, pitch: int, volume: int) -> bytes:
-    """Synthesize bytes with automatic fallback retry if Edge TTS closes or rejects parameters."""
+    """Synthesize bytes with automatic fallback retry and clean SSML args."""
     attempts = [
         (voice, rate, pitch, volume),
         (voice, 0, 0, 0),
@@ -569,13 +604,14 @@ async def synth_raw_bytes(text: str, voice: str, rate: int, pitch: int, volume: 
     last_err: Optional[Exception] = None
     for v, r, p, vol in attempts:
         try:
-            comm = edge_tts.Communicate(
-                text=text.strip(),
-                voice=v,
-                rate=fmt_rate(r),
-                pitch=fmt_pitch(p),
-                volume=fmt_volume(vol),
-            )
+            kwargs = {"text": text.strip(), "voice": v}
+            if r != 0:
+                kwargs["rate"] = fmt_rate(r)
+            if p != 0:
+                kwargs["pitch"] = fmt_pitch(p)
+            if vol != 0:
+                kwargs["volume"] = fmt_volume(vol)
+            comm = edge_tts.Communicate(**kwargs)
             buf = bytearray()
             async for chunk in comm.stream():
                 if chunk.get("type") == "audio":
@@ -619,35 +655,27 @@ async def synthesize_with_profile(
     quality: str = "high",
     style: str = "natural",
 ) -> str:
+    speech_text = normalize_text_for_speech(text)
     base_voice, eff_rate, eff_pitch, profile, label = resolve_safe_edge_params(
-        text, voice_id, rate, pitch, custom_voices_file=custom_voices_file
+        speech_text, voice_id, rate, pitch, custom_voices_file=custom_voices_file
     )
     q = (quality or "high").lower()
 
     try:
-        chunks = split_into_fast_chunks(text, max_chars=240, sentence_mode=(q in ("high", "ultra")))
+        # Synthesize up to 1,100 chars in one cohesive pass so pauses & intonation flow smoothly without splice gaps
+        chunks = split_into_fast_chunks(speech_text, max_chars=1100, sentence_mode=False)
         if len(chunks) == 1:
             audio_bytes = await synth_raw_bytes(chunks[0], base_voice, eff_rate, eff_pitch, volume)
         else:
             parts = await asyncio.gather(
                 *[synth_raw_bytes(c, base_voice, eff_rate, eff_pitch, volume) for c in chunks]
             )
-            pause_ms = 230 if q == "ultra" else 170 if q == "high" else 0
-            pause_bytes = get_silence_mp3(pause_ms) if pause_ms > 0 else b""
-            if pause_bytes:
-                stitched = bytearray()
-                for idx, part in enumerate(parts):
-                    stitched.extend(part)
-                    if idx < len(parts) - 1:
-                        stitched.extend(pause_bytes)
-                audio_bytes = bytes(stitched)
-            else:
-                audio_bytes = b"".join(parts)
+            audio_bytes = b"".join(parts)
     except Exception as online_exc:
         if q == "low":
             wav_tmp = out_path.with_suffix(".offline.wav")
             try:
-                wav_bytes = await asyncio.to_thread(_synth_offline_pyttsx3, text, wav_tmp, eff_rate)
+                wav_bytes = await asyncio.to_thread(_synth_offline_pyttsx3, speech_text, wav_tmp, eff_rate)
                 out_path.write_bytes(wav_bytes)
                 return f"{label} (Offline)"
             except Exception:
@@ -828,8 +856,9 @@ async def stream_speech(
                 headers={"X-VoxCraft-Cache": "HIT", "Cache-Control": "no-store"},
             )
 
+    speech_text = normalize_text_for_speech(text)
     base_voice, eff_rate, eff_pitch, _profile, voice_label = resolve_safe_edge_params(
-        text, voice, rate, pitch, custom_voices_file=custom_file
+        speech_text, voice, rate, pitch, custom_voices_file=custom_file
     )
 
     file_id = (id or uuid.uuid4().hex[:12])[:16]
@@ -840,13 +869,14 @@ async def stream_speech(
         collected = bytearray()
         streamed_ok = False
         try:
-            comm = edge_tts.Communicate(
-                text=text.strip(),
-                voice=base_voice,
-                rate=fmt_rate(eff_rate),
-                pitch=fmt_pitch(eff_pitch),
-                volume=fmt_volume(volume),
-            )
+            kwargs = {"text": speech_text, "voice": base_voice}
+            if eff_rate != 0:
+                kwargs["rate"] = fmt_rate(eff_rate)
+            if eff_pitch != 0:
+                kwargs["pitch"] = fmt_pitch(eff_pitch)
+            if volume != 0:
+                kwargs["volume"] = fmt_volume(volume)
+            comm = edge_tts.Communicate(**kwargs)
             async for chunk in comm.stream():
                 if chunk.get("type") == "audio":
                     data = chunk["data"]
@@ -860,7 +890,7 @@ async def stream_speech(
         # Automatic fallback recovery if streaming errored before sending audio
         if not streamed_ok:
             try:
-                fallback_bytes = await synth_raw_bytes(text, base_voice, eff_rate, eff_pitch, volume)
+                fallback_bytes = await synth_raw_bytes(speech_text, base_voice, eff_rate, eff_pitch, volume)
                 collected.extend(fallback_bytes)
                 yield fallback_bytes
                 streamed_ok = True

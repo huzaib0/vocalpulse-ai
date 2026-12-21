@@ -635,10 +635,29 @@ function getProfileById(voiceId: string): (CustomVoice | PresetHindiVoice) | nul
   return custom || null;
 }
 
-function detectScript(text: string): 'devanagari' | 'arabic' | 'latin' {
+const HINGLISH_WORDS_RE = /\b(kya|hai|hain|nahi|nhi|abhi|abi|bhi|aaj|kal|aur|kaise|dosto|yaar|bhai|karo|krna|hota|hoti|chahiye|jaha|waha|hum|tum|mera|meri|tera|baat|bahut|accha|achha|theek|teekh|tkh|lekin|kyunki|sirf|wala|wali|liye|apne|apna|samajh|sunie|kahaani|kahani|namaste|namaskar)\b/gi;
+
+function detectScript(text: string): 'devanagari' | 'arabic' | 'hinglish' | 'latin' {
   if (/[\u0900-\u097F]/.test(text)) return 'devanagari';
   if (/[\u0600-\u06FF]/.test(text)) return 'arabic';
+  const matches = text.match(HINGLISH_WORDS_RE);
+  if (matches && matches.length >= 2) return 'hinglish';
   return 'latin';
+}
+
+function normalizeTextForSpeech(text: string): string {
+  const lines = text
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((ln) => ln.trim())
+    .filter(Boolean)
+    .map((ln) => ('.!?।؟…,;:—-'.includes(ln[ln.length - 1]) ? ln : `${ln}.`));
+  let out = lines.length > 0 ? lines.join(' ') : text.trim();
+  out = out.replace(/,([^\s\d])/g, ', $1');
+  out = out.replace(/([A-Za-z\u0900-\u097F])\.([A-Za-z\u0900-\u097F])/g, '$1. $2');
+  out = out.replace(/\.{2,}/g, ', ');
+  out = out.replace(/\bVocalPulse\b/gi, 'Vocal Pulse');
+  return out.replace(/\s{2,}/g, ' ').trim();
 }
 
 function resolveSafeParams(text: string, voiceId: string, rate: number, pitch: number) {
@@ -655,9 +674,16 @@ function resolveSafeParams(text: string, voiceId: string, rate: number, pitch: n
       baseVoice.includes(n)
     );
 
-  if (script === 'devanagari' && !baseVoice.startsWith('hi-') && !baseVoice.includes('Multilingual')) {
+  if (script === 'devanagari' && !baseVoice.startsWith('hi-')) {
     baseVoice = isFemale ? 'hi-IN-SwaraNeural' : 'hi-IN-MadhurNeural';
-  } else if (script === 'arabic' && !baseVoice.startsWith('ur-') && !baseVoice.includes('Multilingual')) {
+  } else if (
+    script === 'hinglish' &&
+    (profile?.accent?.startsWith('hi') || baseVoice.includes('Multilingual') || voiceId.startsWith('preset_hi_')) &&
+    !baseVoice.startsWith('hi-') &&
+    !baseVoice.startsWith('en-IN')
+  ) {
+    baseVoice = isFemale ? 'en-IN-NeerjaExpressiveNeural' : 'hi-IN-MadhurNeural';
+  } else if (script === 'arabic' && !baseVoice.startsWith('ur-')) {
     baseVoice = isFemale ? 'ur-IN-GulNeural' : 'ur-IN-SalmanNeural';
   }
 
@@ -691,15 +717,16 @@ async function synthesizeAudioBytes(
   pitch: number,
   volume: number
 ): Promise<{ base64: string; mimeType: string; sizeBytes: number; label: string; engine: string }> {
-  const { baseVoice, effRate, effPitch, label } = resolveSafeParams(text, voiceId, rate, pitch);
+  const speechText = normalizeTextForSpeech(text);
+  const { baseVoice, effRate, effPitch, label } = resolveSafeParams(speechText, voiceId, rate, pitch);
   const plugin = getNativePlugin();
   if (!plugin) {
-    await synthViaWebSpeechFallback(text, baseVoice, effRate, effPitch);
+    await synthViaWebSpeechFallback(speechText, baseVoice, effRate, effPitch);
     throw new Error('Played via browser speech! For MP3 downloads & cloning, install VocalPulseAI.apk or VocalPulseAI.exe.');
   }
 
   const res = await plugin.synthesize({
-    text: text.trim(),
+    text: speechText,
     voice: baseVoice,
     rate: fmtSigned(effRate, '%'),
     pitch: fmtSigned(effPitch, 'Hz'),

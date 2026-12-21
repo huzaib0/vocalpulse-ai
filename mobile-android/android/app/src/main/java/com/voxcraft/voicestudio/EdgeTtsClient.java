@@ -516,7 +516,9 @@ public final class EdgeTtsClient {
                     + "},\"outputFormat\":\"audio-24khz-48kbitrate-mono-mp3\"}}}}\r\n";
                 webSocket.send(configMsg);
 
-                String ssml = "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='en-US'>"
+                String[] vParts = voice.split("-");
+                String xmlLang = (vParts.length >= 2) ? (vParts[0] + "-" + vParts[1]) : "en-US";
+                String ssml = "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='" + xmlEscape(xmlLang) + "'>"
                     + "<voice name='" + xmlEscape(voice) + "'>"
                     + "<prosody pitch='" + xmlEscape(pitch) + "' rate='" + xmlEscape(rate) + "' volume='" + xmlEscape(volume) + "'>"
                     + cleanText
