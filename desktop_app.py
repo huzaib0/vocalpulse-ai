@@ -123,63 +123,66 @@ class AsyncWorker(QThread):
 
 DARK_QSS = """
 QMainWindow, QWidget {
-    background-color: #06070b;
-    color: #f8fafc;
+    background-color: #0a0a0c;
+    color: #f4f4f6;
     font-family: 'Segoe UI', Arial, sans-serif;
     font-size: 13px;
 }
 QFrame#Sidebar {
-    background-color: #0a0b11;
-    border-right: 1px solid #1e2230;
+    background-color: #0e0e11;
+    border-right: 1px solid #26262c;
 }
 QFrame#Card {
-    background-color: #10121a;
-    border: 1px solid #1e2230;
-    border-radius: 16px;
+    background-color: #141418;
+    border: 1px solid #26262c;
+    border-radius: 14px;
 }
 QFrame#PlayerBar {
-    background-color: #0a0b11;
-    border-top: 1px solid #1e2230;
+    background-color: #0e0e11;
+    border-top: 1px solid #26262c;
 }
 QPushButton {
-    background-color: #181b26;
-    color: #e2e8f0;
-    border: 1px solid #262b3d;
-    border-radius: 10px;
-    padding: 8px 14px;
+    background-color: #1b1b20;
+    color: #e4e4e7;
+    border: 1px solid #26262c;
+    border-radius: 16px;
+    padding: 8px 15px;
     font-weight: 600;
 }
 QPushButton:hover {
-    background-color: #24293a;
-    border-color: #38bdf8;
+    background-color: #222228;
+    border-color: #3b3b44;
 }
 QPushButton:disabled {
-    color: #64748b;
+    color: #6b6b76;
 }
 QPushButton#PrimaryBtn {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #38bdf8, stop:1 #818cf8);
-    color: #06070b;
-    border: none;
-    font-weight: 800;
+    background-color: #ffffff;
+    color: #09090b;
+    border: 1px solid #ffffff;
+    border-radius: 16px;
+    font-weight: 700;
 }
 QPushButton#PrimaryBtn:hover {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #7dd3fc, stop:1 #a5b4fc);
+    background-color: #e4e4e7;
 }
 QPushButton#NavBtn {
     background-color: transparent;
     border: 1px solid transparent;
+    border-radius: 9px;
     text-align: left;
-    padding: 10px 12px;
-    color: #94a3b8;
+    padding: 9px 11px;
+    color: #b4b4be;
 }
 QPushButton#NavBtn:hover {
-    background-color: #141722;
-    color: #f8fafc;
+    background-color: #1b1b20;
+    color: #ffffff;
 }
 QPushButton#NavBtn[active="true"] {
-    background-color: #161d2e;
-    border: 1px solid rgba(56, 189, 248, 0.45);
-    color: #38bdf8;
+    background-color: #1b1b20;
+    border: 1px solid #26262c;
+    color: #ffffff;
+    font-weight: 700;
 }
 QPushButton#ChipBtn {
     padding: 5px 11px;
@@ -187,25 +190,25 @@ QPushButton#ChipBtn {
     font-size: 11px;
 }
 QTextEdit, QLineEdit, QComboBox, QListWidget {
-    background-color: #121520;
+    background-color: #0a0a0c;
     color: #fafafa;
     border: 1px solid #27272a;
     border-radius: 10px;
     padding: 8px;
 }
 QTextEdit:focus, QLineEdit:focus, QComboBox:focus {
-    border-color: #38bdf8;
+    border-color: #ffffff;
 }
 QSlider::groove:horizontal {
-    height: 6px;
-    background: #27272a;
-    border-radius: 3px;
+    height: 4px;
+    background: #26262c;
+    border-radius: 2px;
 }
 QSlider::handle:horizontal {
-    background: #38bdf8;
+    background: #ffffff;
     width: 14px;
     height: 14px;
-    margin: -4px 0;
+    margin: -5px 0;
     border-radius: 7px;
 }
 QLabel#Muted {
@@ -270,9 +273,9 @@ class VoxCraftDesktopApp(QMainWindow):
         sb_layout.setContentsMargins(14, 18, 14, 16)
         sb_layout.setSpacing(6)
 
-        logo = QLabel("VocalPulse AI")
-        logo.setStyleSheet("font-size: 18px; font-weight: 900; color: #38bdf8;")
-        sub = QLabel("Desktop Voice Studio")
+        logo = QLabel("VocalPulse")
+        logo.setStyleSheet("font-size: 18px; font-weight: 900; color: #ffffff;")
+        sub = QLabel("Voice Studio")
         sub.setObjectName("Muted")
         sb_layout.addWidget(logo)
         sb_layout.addWidget(sub)

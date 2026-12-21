@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AudioLines,
   Check,
+  ChevronRight,
   Copy,
   CopyCheck,
   Download,
@@ -16,6 +17,9 @@ import {
   Pause,
   Play,
   Plus,
+  RotateCcw,
+  RotateCw,
+  Search,
   Smartphone,
   Sparkles,
   Square,
@@ -74,9 +78,22 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
 }
 
+const ORB_GRADIENTS = [
+  'linear-gradient(135deg, #60a5fa, #818cf8)',
+  'linear-gradient(135deg, #f472b6, #a855f7)',
+  'linear-gradient(135deg, #34d399, #0ea5e9)',
+  'linear-gradient(135deg, #fbbf24, #f97316)',
+  'linear-gradient(135deg, #2dd4bf, #6366f1)',
+  'linear-gradient(135deg, #fb7185, #ec4899)',
+];
+
+function getVoiceOrbGradient(id: string): string {
+  let hash = 0;
+  for (let i = 0; i < id.length; i++) hash = (hash * 31 + id.charCodeAt(i)) >>> 0;
+  return ORB_GRADIENTS[hash % ORB_GRADIENTS.length];
+}
 const SERVER_URL_KEY = 'vocalpulse_server_url';
 const AUTH_TOKEN_KEY = 'vocalpulse_auth_token';
-const DEFAULT_CLOUD_URL = (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_CLOUD_API_URL || '';
 
 interface AuthUser {
   id: string;
@@ -93,7 +110,7 @@ function getInitialServerUrl(): string {
   } catch {
     // ignore
   }
-  return DEFAULT_CLOUD_URL;
+  return '';
 }
 
 function getInitialAuthToken(): string {
@@ -180,6 +197,8 @@ export function App() {
   const [showGetApp, setShowGetApp] = useState(false);
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [showModelModal, setShowModelModal] = useState(false);
+  const [showVoicePicker, setShowVoicePicker] = useState(false);
+  const [rightTab, setRightTab] = useState<'settings' | 'history'>('settings');
   const [serverUrl, setServerUrl] = useState<string>(getInitialServerUrl);
   const [standaloneMode, setStandaloneMode] = useState<boolean>(() => isNativeCapacitor() && !getInitialServerUrl());
   const [networkInfo, setNetworkInfo] = useState<NetworkInfo | null>(null);
@@ -1096,62 +1115,64 @@ export function App() {
         </div>
       </header>
 
-      {/* Desktop Sidebar */}
+      {/* Desktop Sidebar (ElevenLabs Style) */}
       <aside className="vs-sidebar">
         <div className="vs-logo">
           <div className="vs-logo-mark">
-            <AudioLines size={18} />
+            <AudioLines size={16} />
           </div>
           <div>
-            <div style={{ fontWeight: 800, fontSize: 15 }}>VocalPulse AI</div>
-            <div style={{ fontSize: 11, color: '#a1a1aa' }}>Mobile & Laptop Studio</div>
+            <div style={{ fontWeight: 800, fontSize: 15, letterSpacing: '-0.02em' }}>VocalPulse</div>
+            <div style={{ fontSize: 10.5, color: '#8e8e98' }}>Voice Studio</div>
           </div>
         </div>
 
+        <div className="vs-nav-section">Create</div>
         <button className={`vs-nav-btn ${tab === 'speech' ? 'active' : ''}`} onClick={() => setTab('speech')}>
-          <Mic size={16} />
-          <span>Speech Synthesis</span>
+          <Mic size={15} />
+          <span>Text to Speech</span>
         </button>
 
         <button className={`vs-nav-btn ${tab === 'cloning' ? 'active' : ''}`} onClick={() => setTab('cloning')}>
-          <CopyCheck size={16} />
+          <CopyCheck size={15} />
           <span>Voice Cloning</span>
         </button>
 
         <button className={`vs-nav-btn ${tab === 'design' ? 'active' : ''}`} onClick={() => setTab('design')}>
-          <Wand2 size={16} />
+          <Wand2 size={15} />
           <span>Voice Design</span>
         </button>
 
         <button className={`vs-nav-btn ${tab === 'dialogue' ? 'active' : ''}`} onClick={() => setTab('dialogue')}>
-          <MessageSquareText size={16} />
+          <MessageSquareText size={15} />
           <span>Dialogue Studio</span>
         </button>
 
+        <div className="vs-nav-section">Library</div>
         <button className={`vs-nav-btn ${tab === 'voices' ? 'active' : ''}`} onClick={() => setTab('voices')}>
-          <Library size={16} />
+          <Library size={15} />
           <span>Voices ({voices.length})</span>
         </button>
 
         <button className={`vs-nav-btn ${tab === 'history' ? 'active' : ''}`} onClick={() => setTab('history')}>
-          <History size={16} />
+          <History size={15} />
           <span>History ({history.length})</span>
         </button>
 
-        <div style={{ marginTop: 'auto', display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <div style={{ marginTop: 'auto', display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
           {authUser ? (
             <button
-              className="vs-btn"
-              style={{ width: '100%', justifyContent: 'space-between', padding: '9px 10px' }}
+              className="vs-picker-card"
+              style={{ padding: '8px 10px' }}
               onClick={() => setShowAuthModal(true)}
             >
               <span style={{ display: 'flex', alignItems: 'center', gap: 8, overflow: 'hidden' }}>
-                <User size={14} color="#34d399" />
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 12 }}>
+                <span className="vs-voice-orb" style={{ width: 24, height: 24, background: getVoiceOrbGradient(authUser.email) }} />
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 12.5, fontWeight: 600 }}>
                   {authUser.name}
                 </span>
               </span>
-              <span style={{ fontSize: 10.5, color: '#34d399' }}>Account</span>
+              <ChevronRight size={14} color="#8e8e98" />
             </button>
           ) : (
             <button
@@ -1162,73 +1183,76 @@ export function App() {
                 setShowAuthModal(true);
               }}
             >
-              <LogIn size={15} />
-              <span>Sign Up / Log In</span>
+              <LogIn size={14} />
+              <span>Sign up</span>
             </button>
           )}
-          <button className="vs-btn" style={{ width: '100%' }} onClick={() => setShowGetApp(true)}>
-            <Download size={15} />
-            <span>Download / Settings</span>
+          <button className="vs-btn" style={{ width: '100%', fontSize: 12 }} onClick={() => setShowGetApp(true)}>
+            <Download size={14} />
+            <span>Get App / Server</span>
           </button>
-          <div style={{ fontSize: 11, color: '#94a3b8', padding: '4px 6px', lineHeight: 1.45 }}>
-            <div>{standaloneMode ? 'Running: Local Device' : 'Running: Local Server'}</div>
-            <div>Custom Voices: {customVoices.length}</div>
-          </div>
         </div>
       </aside>
 
+      {/* ElevenLabs Top Workspace Bar */}
+      <div className="vs-topbar">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <strong style={{ fontSize: 14.5, letterSpacing: '-0.01em' }}>
+            {tab === 'speech'
+              ? 'Text to Speech'
+              : tab === 'cloning'
+                ? 'Voice Cloning'
+                : tab === 'design'
+                  ? 'Voice Design'
+                  : tab === 'dialogue'
+                    ? 'Dialogue Studio'
+                    : tab === 'voices'
+                      ? 'Voice Library'
+                      : 'History'}
+          </strong>
+          <span className="vs-chip" style={{ fontSize: 11 }}>
+            <span style={{ display: 'inline-block', width: 6, height: 6, borderRadius: 999, background: '#22c55e', marginRight: 6 }} />
+            {standaloneMode ? 'On-Device Local' : 'Local Studio'}
+          </span>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <span style={{ fontSize: 12, color: '#8e8e98' }}>
+            {TTS_MODEL_TIERS.find((t) => t.id === qualityTier)?.name}
+          </span>
+          {authUser ? (
+            <button className="vs-btn" style={{ padding: '6px 12px', fontSize: 12.5 }} onClick={() => setShowAuthModal(true)}>
+              <User size={13} color="#22c55e" />
+              <span>{authUser.name}</span>
+            </button>
+          ) : (
+            <>
+              <button
+                className="vs-btn"
+                style={{ padding: '6px 13px', fontSize: 12.5 }}
+                onClick={() => {
+                  setAuthMode('login');
+                  setShowAuthModal(true);
+                }}
+              >
+                Log in
+              </button>
+              <button
+                className="vs-btn vs-btn-primary"
+                style={{ padding: '6px 14px', fontSize: 12.5 }}
+                onClick={() => {
+                  setAuthMode('signup');
+                  setShowAuthModal(true);
+                }}
+              >
+                Sign up
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
       {/* Main Workspace */}
       <main className="vs-main">
-        {/* Desktop Studio Header Bar (Visible Account & Local Mode Controls) */}
-        <div className="vs-topbar">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <span
-              style={{
-                width: 9,
-                height: 9,
-                borderRadius: 999,
-                background: '#34d399',
-                boxShadow: '0 0 10px #34d399',
-              }}
-            />
-            <span style={{ fontSize: 13, fontWeight: 700 }}>
-              {standaloneMode ? 'On-Device Local Studio' : 'Local Studio Server Active'}
-            </span>
-            <span className="vs-chip" style={{ borderColor: 'rgba(56,189,248,0.4)', color: '#38bdf8' }}>
-              {TTS_MODEL_TIERS.find((t) => t.id === qualityTier)?.name || 'Pro Studio HD'}
-            </span>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            {authUser ? (
-              <button className="vs-btn" onClick={() => setShowAuthModal(true)}>
-                <User size={14} color="#34d399" />
-                <span>{authUser.name}</span>
-              </button>
-            ) : (
-              <>
-                <button
-                  className="vs-btn"
-                  onClick={() => {
-                    setAuthMode('login');
-                    setShowAuthModal(true);
-                  }}
-                >
-                  Log In
-                </button>
-                <button
-                  className="vs-btn vs-btn-primary"
-                  onClick={() => {
-                    setAuthMode('signup');
-                    setShowAuthModal(true);
-                  }}
-                >
-                  <LogIn size={14} />
-                  <span>Sign Up Free</span>
-                </button>
-              </>
-            )}
-          </div>
-        </div>
         {error && (
           <div
             style={{
@@ -1260,15 +1284,18 @@ export function App() {
         )}
 
         {tab === 'speech' && (
-          <>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
-              <div>
-                <h1 style={{ margin: 0, fontSize: 21, fontWeight: 800 }}>Text to Speech</h1>
-                <div style={{ fontSize: 12.5, color: '#a1a1aa', marginTop: 2 }}>
-                  Natural human speech in Hindi, English, Urdu & 70+ languages
-                </div>
-              </div>
-              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          <div className="vs-studio-grid">
+            {/* Left ElevenLabs Editor Canvas */}
+            <div className="vs-editor-pane">
+              <textarea
+                className="vs-textarea"
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+                placeholder="Start typing here or paste any text you want to turn into lifelike speech (English, हिंदी, or اردو)..."
+              />
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <span style={{ fontSize: 11.5, color: '#8e8e98', marginRight: 4 }}>Get started with</span>
                 {SCRIPT_PRESETS.map((p) => (
                   <button
                     key={p.label}
@@ -1284,177 +1311,241 @@ export function App() {
                   </button>
                 ))}
               </div>
-            </div>
 
-            <div className="vs-studio-grid">
-              <div className="vs-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                <textarea
-                  className="vs-textarea"
-                  value={text}
-                  onChange={(e) => setText(e.target.value)}
-                  placeholder="Type English, हिंदी, or اردو script..."
-                />
-                <div
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    flexWrap: 'wrap',
-                    gap: 10,
-                    paddingTop: 12,
-                    borderTop: '1px solid #27272a',
-                  }}
-                >
-                  <span style={{ fontSize: 12, color: '#a1a1aa' }}>{text.length} / 8000 chars</span>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    <button
-                      type="button"
-                      className="vs-chip"
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 5,
-                        borderColor: fastStream ? '#38bdf8' : undefined,
-                        color: fastStream ? '#38bdf8' : undefined,
-                      }}
-                      onClick={() => setFastStream((f) => !f)}
-                      title="Stream audio chunks immediately"
-                    >
-                      <Zap size={12} />
-                      {fastStream ? 'Turbo Stream ON' : 'Turbo Stream OFF'}
-                    </button>
-                    <button
-                      className="vs-btn vs-btn-primary"
-                      style={{ padding: '10px 20px', fontSize: 13.5 }}
-                      disabled={generating || !text.trim()}
-                      onClick={handleGenerateSpeech}
-                    >
-                      {generating ? <Loader2 size={15} /> : <Sparkles size={15} />}
-                      {generating ? 'Generating...' : 'Generate Speech'}
-                    </button>
-                  </div>
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: 10,
+                  paddingTop: 12,
+                  borderTop: '1px solid var(--border)',
+                }}
+              >
+                <span style={{ fontSize: 12, color: '#8e8e98' }}>
+                  {text.length.toLocaleString()} / 8,000 characters
+                </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="vs-chip"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 5,
+                      borderColor: fastStream ? '#ffffff' : undefined,
+                      color: fastStream ? '#ffffff' : undefined,
+                    }}
+                    onClick={() => setFastStream((f) => !f)}
+                    title="Stream audio chunks immediately"
+                  >
+                    <Zap size={12} />
+                    {fastStream ? 'Turbo Stream ON' : 'Turbo Stream OFF'}
+                  </button>
+                  <button
+                    className="vs-btn vs-btn-primary"
+                    style={{ padding: '10px 22px', fontSize: 13.5 }}
+                    disabled={generating || !text.trim()}
+                    onClick={handleGenerateSpeech}
+                  >
+                    {generating ? <Loader2 size={15} className="spin" /> : <Sparkles size={15} />}
+                    {generating ? 'Generating...' : 'Generate speech'}
+                  </button>
                 </div>
               </div>
+            </div>
 
-              <div className="vs-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-                <div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 7 }}>
-                    <span style={{ fontSize: 11.5, fontWeight: 700, color: '#94a3b8', letterSpacing: '0.04em' }}>
-                      MODEL (ELEVENLABS TIERS)
-                    </span>
+            {/* Right ElevenLabs Settings / History Drawer */}
+            <div className="vs-settings-pane">
+              <div className="vs-seg-tabs">
+                <button
+                  type="button"
+                  className={`vs-seg-tab ${rightTab === 'settings' ? 'active' : ''}`}
+                  onClick={() => setRightTab('settings')}
+                >
+                  Settings
+                </button>
+                <button
+                  type="button"
+                  className={`vs-seg-tab ${rightTab === 'history' ? 'active' : ''}`}
+                  onClick={() => setRightTab('history')}
+                >
+                  History ({history.length})
+                </button>
+              </div>
+
+              {rightTab === 'settings' ? (
+                <>
+                  {/* Interactive Voice Orb Selector Card */}
+                  <div>
+                    <div style={{ fontSize: 12, fontWeight: 600, color: '#b4b4be', marginBottom: 6 }}>Voice</div>
+                    <button
+                      type="button"
+                      className="vs-picker-card"
+                      onClick={() => setShowVoicePicker(true)}
+                      disabled={loadingVoices}
+                    >
+                      <span style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                        <span
+                          className="vs-voice-orb"
+                          style={{ background: getVoiceOrbGradient(currentVoiceObj?.id || selectedVoice) }}
+                        />
+                        <span style={{ minWidth: 0 }}>
+                          <div style={{ fontSize: 13.5, fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            {currentVoiceObj ? currentVoiceObj.name : 'Loading voices...'}
+                          </div>
+                          <div style={{ fontSize: 11, color: '#8e8e98', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            {currentVoiceObj ? `${currentVoiceObj.locale} • ${currentVoiceObj.gender}` : ''}
+                          </div>
+                        </span>
+                      </span>
+                      <ChevronRight size={16} color="#8e8e98" />
+                    </button>
+                  </div>
+
+                  {/* Interactive ElevenLabs Model Selector Card */}
+                  <div>
+                    <div style={{ fontSize: 12, fontWeight: 600, color: '#b4b4be', marginBottom: 6 }}>Model</div>
+                    {(() => {
+                      const activeModel = TTS_MODEL_TIERS.find((t) => t.id === qualityTier) || TTS_MODEL_TIERS[2];
+                      return (
+                        <button type="button" className="vs-picker-card" onClick={() => setShowModelModal(true)}>
+                          <span style={{ minWidth: 0 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                              <strong style={{ fontSize: 13.5 }}>{activeModel.name}</strong>
+                            </div>
+                            <div style={{ fontSize: 11, color: '#8e8e98', marginTop: 2 }}>
+                              {activeModel.tier} • {activeModel.badge}
+                            </div>
+                          </span>
+                          <ChevronRight size={16} color="#8e8e98" />
+                        </button>
+                      );
+                    })()}
+                  </div>
+
+                  {/* Delivery Style Chips */}
+                  <div>
+                    <div style={{ fontSize: 12, fontWeight: 600, color: '#b4b4be', marginBottom: 6 }}>Style</div>
+                    <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                      {TONE_PRESETS.map((tp) => (
+                        <button
+                          key={tp.label}
+                          className="vs-chip"
+                          onClick={() => {
+                            setRate(tp.rate);
+                            setPitch(tp.pitch);
+                          }}
+                        >
+                          {tp.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Speed / Pitch / Clarity Sliders */}
+                  <div className="vs-slider-row">
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
+                      <span style={{ fontWeight: 600 }}>Speed</span>
+                      <span style={{ color: '#b4b4be' }}>{rate >= 0 ? `+${rate}%` : `${rate}%`}</span>
+                    </div>
+                    <input type="range" min={-40} max={60} value={rate} onChange={(e) => setRate(Number(e.target.value))} />
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10.5, color: '#6b6b76' }}>
+                      <span>Slower</span>
+                      <span>Faster</span>
+                    </div>
+                  </div>
+
+                  <div className="vs-slider-row">
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
+                      <span style={{ fontWeight: 600 }}>Pitch / Stability</span>
+                      <span style={{ color: '#b4b4be' }}>{pitch >= 0 ? `+${pitch}Hz` : `${pitch}Hz`}</span>
+                    </div>
+                    <input type="range" min={-25} max={25} value={pitch} onChange={(e) => setPitch(Number(e.target.value))} />
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10.5, color: '#6b6b76' }}>
+                      <span>Deeper</span>
+                      <span>Brighter</span>
+                    </div>
+                  </div>
+
+                  <div className="vs-slider-row">
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
+                      <span style={{ fontWeight: 600 }}>Loudness Boost</span>
+                      <span style={{ color: '#b4b4be' }}>{volume >= 0 ? `+${volume}%` : `${volume}%`}</span>
+                    </div>
+                    <input type="range" min={-30} max={40} value={volume} onChange={(e) => setVolume(Number(e.target.value))} />
+                  </div>
+
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 'auto', paddingTop: 6 }}>
                     <button
                       type="button"
                       className="vs-chip"
-                      style={{ padding: '2px 8px', fontSize: 10.5, borderColor: 'rgba(56,189,248,0.4)', color: '#38bdf8' }}
-                      onClick={() => setShowModelModal(true)}
+                      style={{ border: 'none', background: 'transparent', padding: '4px 0', color: '#8e8e98' }}
+                      onClick={() => {
+                        setRate(0);
+                        setPitch(0);
+                        setVolume(0);
+                      }}
                     >
-                      All Models
+                      <RotateCcw size={11} style={{ marginRight: 4, verticalAlign: 'middle' }} />
+                      Reset values
                     </button>
-                  </div>
-                  <div className="vs-tier-grid">
-                    {TTS_MODEL_TIERS.map((tier) => (
+                    {currentVoiceObj && (
                       <button
-                        key={tier.id}
-                        type="button"
-                        className={`vs-tier-card ${qualityTier === tier.id ? 'active' : ''}`}
-                        onClick={() => setQualityTier(tier.id)}
-                        title={tier.desc}
+                        className="vs-btn"
+                        style={{ padding: '7px 14px', fontSize: 12 }}
+                        disabled={generating}
+                        onClick={() => handlePreviewVoice(currentVoiceObj)}
                       >
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
-                          <span style={{ fontSize: 11.5, fontWeight: 800 }}>{tier.tier}</span>
-                          <span style={{ fontSize: 9.5, color: qualityTier === tier.id ? '#38bdf8' : '#94a3b8', fontWeight: 700 }}>
-                            {tier.badge}
-                          </span>
-                        </div>
-                        <span style={{ fontSize: 11, color: '#e2e8f0', fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                          {tier.name.replace('VocalPulse ', '')}
-                        </span>
+                        <Volume2 size={14} />
+                        Preview
                       </button>
-                    ))}
+                    )}
                   </div>
-                </div>
-
-                <div>
-                  <div style={{ fontSize: 11.5, fontWeight: 700, color: '#94a3b8', marginBottom: 6, letterSpacing: '0.04em' }}>
-                    VOICE ACTOR (HINDI / NEURAL / CLONED)
-                  </div>
-                  <select
-                    className="vs-select"
-                    value={selectedVoice}
-                    onChange={(e) => setSelectedVoice(e.target.value)}
-                    disabled={loadingVoices}
-                  >
-                    {voices.map((v) => (
-                      <option key={v.id} value={v.id}>
-                        {voiceOptionLabel(v)}
-                      </option>
-                    ))}
-                  </select>
-                  {currentVoiceObj && (
-                    <div style={{ fontSize: 12, color: '#38bdf8', marginTop: 6, lineHeight: 1.4 }}>
-                      {currentVoiceObj.tagline}
+                </>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, overflowY: 'auto' }}>
+                  {history.length === 0 ? (
+                    <div style={{ color: '#8e8e98', fontSize: 12.5, textAlign: 'center', padding: '28px 10px' }}>
+                      No generated audio yet.
                     </div>
-                  )}
-                </div>
-
-                <div>
-                  <div style={{ fontSize: 12, fontWeight: 700, color: '#a1a1aa', marginBottom: 8 }}>
-                    DELIVERY STYLE
-                  </div>
-                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                    {TONE_PRESETS.map((tp) => (
-                      <button
-                        key={tp.label}
-                        className="vs-chip"
-                        onClick={() => {
-                          setRate(tp.rate);
-                          setPitch(tp.pitch);
+                  ) : (
+                    history.slice(0, 20).map((item) => (
+                      <div
+                        key={item.id}
+                        style={{
+                          padding: '10px 11px',
+                          borderRadius: 11,
+                          border: '1px solid var(--border)',
+                          background: 'var(--bg)',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 6,
                         }}
                       >
-                        {tp.label}
-                      </button>
-                    ))}
-                  </div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                          <strong style={{ fontSize: 12.5 }}>{item.voiceLabel}</strong>
+                          <span style={{ fontSize: 10.5, color: '#8e8e98' }}>{item.createdAt}</span>
+                        </div>
+                        <div style={{ fontSize: 12, color: '#b4b4be', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {item.text}
+                        </div>
+                        <div style={{ display: 'flex', gap: 6 }}>
+                          <button className="vs-btn" style={{ padding: '4px 10px', fontSize: 11.5 }} onClick={() => playUrl(item)}>
+                            <Play size={11} /> Play
+                          </button>
+                          <button className="vs-btn" style={{ padding: '4px 10px', fontSize: 11.5 }} onClick={() => handleDownloadTrack(item)}>
+                            <Download size={11} /> MP3
+                          </button>
+                        </div>
+                      </div>
+                    ))
+                  )}
                 </div>
-
-                <div className="vs-slider-row">
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5 }}>
-                    <span>Speaking Speed</span>
-                    <span style={{ color: '#38bdf8', fontWeight: 700 }}>{rate >= 0 ? `+${rate}%` : `${rate}%`}</span>
-                  </div>
-                  <input type="range" min={-40} max={60} value={rate} onChange={(e) => setRate(Number(e.target.value))} />
-                </div>
-
-                <div className="vs-slider-row">
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5 }}>
-                    <span>Voice Pitch</span>
-                    <span style={{ color: '#38bdf8', fontWeight: 700 }}>{pitch >= 0 ? `+${pitch}Hz` : `${pitch}Hz`}</span>
-                  </div>
-                  <input type="range" min={-25} max={25} value={pitch} onChange={(e) => setPitch(Number(e.target.value))} />
-                </div>
-
-                <div className="vs-slider-row">
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5 }}>
-                    <span>Loudness Boost</span>
-                    <span style={{ color: '#38bdf8', fontWeight: 700 }}>{volume >= 0 ? `+${volume}%` : `${volume}%`}</span>
-                  </div>
-                  <input type="range" min={-30} max={40} value={volume} onChange={(e) => setVolume(Number(e.target.value))} />
-                </div>
-
-                {currentVoiceObj && (
-                  <button
-                    className="vs-btn"
-                    style={{ marginTop: 'auto' }}
-                    disabled={generating}
-                    onClick={() => handlePreviewVoice(currentVoiceObj)}
-                  >
-                    <Volume2 size={15} />
-                    Preview {currentVoiceObj.name}
-                  </button>
-                )}
-              </div>
+              )}
             </div>
-          </>
+          </div>
         )}
 
         {tab === 'cloning' && (
@@ -1889,43 +1980,49 @@ export function App() {
         )}
       </main>
 
-      {/* Bottom Audio Player */}
+      {/* Sticky ElevenLabs Bottom Audio Player */}
       <footer className="vs-player">
         <button
           className="vs-btn vs-btn-primary"
-          style={{ width: 40, height: 40, borderRadius: 999, padding: 0, flexShrink: 0 }}
+          style={{ width: 38, height: 38, borderRadius: 999, padding: 0, flexShrink: 0 }}
           disabled={!activeTrack}
           onClick={togglePlay}
           aria-label={isPlaying ? 'Pause' : 'Play'}
         >
-          {isPlaying ? <Pause size={16} /> : <Play size={16} />}
+          {isPlaying ? <Pause size={15} /> : <Play size={15} />}
         </button>
 
+        {activeTrack && (
+          <span
+            className="vs-voice-orb"
+            style={{ width: 28, height: 28, background: getVoiceOrbGradient(activeTrack.voice) }}
+          />
+        )}
+
         <div style={{ minWidth: 110, flex: 1, overflow: 'hidden' }}>
-          <div style={{ fontWeight: 700, fontSize: 12.5, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div style={{ fontWeight: 600, fontSize: 12.5, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', display: 'flex', alignItems: 'center', gap: 8 }}>
             <span>{activeTrack ? activeTrack.voiceLabel : 'No audio selected'}</span>
-            {latencyLabel && <span style={{ fontSize: 10.5, color: '#38bdf8' }}>{latencyLabel}</span>}
+            {latencyLabel && <span style={{ fontSize: 11, color: '#8e8e98' }}>{latencyLabel}</span>}
           </div>
-          <div style={{ fontSize: 11, color: '#a1a1aa', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+          <div style={{ fontSize: 11, color: '#8e8e98', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
             {activeTrack ? activeTrack.text : 'Generate speech to listen & download MP3'}
           </div>
         </div>
 
-        <div className="vs-wave-bars" aria-hidden="true">
-          {[10, 18, 26, 14, 24, 28, 16, 22, 12, 20, 26, 15].map((h, i) => (
-            <span
-              key={i}
-              className="vs-wave-bar"
-              style={{
-                height: isPlaying ? `${((h + Math.round(currentTime * 15 + i * 7)) % 22) + 8}px` : `${Math.round(h * 0.45)}px`,
-                opacity: isPlaying ? 1 : 0.4,
-              }}
-            />
-          ))}
-        </div>
-
-        <div className="vs-player-time-wrap" style={{ flex: 1, display: 'flex', alignItems: 'center', gap: 10 }}>
-          <span style={{ fontSize: 11.5, color: '#a1a1aa', minWidth: 34 }}>{formatTime(currentTime)}</span>
+        <div className="vs-player-time-wrap" style={{ flex: 1.5, display: 'flex', alignItems: 'center', gap: 8 }}>
+          <button
+            type="button"
+            className="vs-chip"
+            style={{ padding: '4px 7px', border: 'none', background: 'transparent' }}
+            disabled={!activeTrack}
+            onClick={() => {
+              if (audioRef.current) audioRef.current.currentTime = Math.max(0, audioRef.current.currentTime - 5);
+            }}
+            title="Back 5s"
+          >
+            <RotateCcw size={13} />
+          </button>
+          <span style={{ fontSize: 11.5, color: '#8e8e98', minWidth: 34 }}>{formatTime(currentTime)}</span>
           <input
             type="range"
             min={0}
@@ -1937,14 +2034,39 @@ export function App() {
               setCurrentTime(t);
               if (audioRef.current) audioRef.current.currentTime = t;
             }}
-            style={{ flex: 1, accentColor: '#38bdf8' }}
+            style={{ flex: 1, accentColor: '#ffffff' }}
           />
-          <span style={{ fontSize: 11.5, color: '#a1a1aa', minWidth: 34 }}>{formatTime(duration)}</span>
+          <span style={{ fontSize: 11.5, color: '#8e8e98', minWidth: 34 }}>{formatTime(duration)}</span>
+          <button
+            type="button"
+            className="vs-chip"
+            style={{ padding: '4px 7px', border: 'none', background: 'transparent' }}
+            disabled={!activeTrack}
+            onClick={() => {
+              if (audioRef.current) audioRef.current.currentTime = Math.min(duration || 0, audioRef.current.currentTime + 5);
+            }}
+            title="Forward 5s"
+          >
+            <RotateCw size={13} />
+          </button>
+        </div>
+
+        <div className="vs-wave-bars" aria-hidden="true">
+          {[10, 16, 22, 13, 20, 24, 14, 19, 11, 17].map((h, i) => (
+            <span
+              key={i}
+              className="vs-wave-bar"
+              style={{
+                height: isPlaying ? `${((h + Math.round(currentTime * 15 + i * 7)) % 18) + 6}px` : `${Math.round(h * 0.45)}px`,
+                opacity: isPlaying ? 0.95 : 0.35,
+              }}
+            />
+          ))}
         </div>
 
         {activeTrack && (
-          <button className="vs-btn" onClick={() => handleDownloadTrack(activeTrack)} style={{ flexShrink: 0 }}>
-            <Download size={14} />
+          <button className="vs-btn" onClick={() => handleDownloadTrack(activeTrack)} style={{ flexShrink: 0, padding: '7px 14px' }}>
+            <Download size={13} />
             <span>MP3</span>
           </button>
         )}
@@ -1977,6 +2099,82 @@ export function App() {
           <span>History</span>
         </button>
       </nav>
+
+      {/* ElevenLabs-style Voice Picker Modal */}
+      {showVoicePicker && (
+        <div className="vs-modal-backdrop" onClick={() => setShowVoicePicker(false)}>
+          <div className="vs-modal" style={{ width: 'min(620px, 100%)' }} onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Select a Voice">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+              <h2 style={{ margin: 0, fontSize: 17, fontWeight: 700 }}>Select a voice</h2>
+              <button className="vs-btn" style={{ padding: '6px 9px' }} onClick={() => setShowVoicePicker(false)} aria-label="Close">
+                <X size={15} />
+              </button>
+            </div>
+
+            <div style={{ display: 'flex', gap: 8, marginBottom: 10 }}>
+              <div style={{ position: 'relative', flex: 1 }}>
+                <Search size={14} color="#8e8e98" style={{ position: 'absolute', left: 11, top: 11 }} />
+                <input
+                  className="vs-input"
+                  style={{ paddingLeft: 32 }}
+                  placeholder="Search Hindi, Kabir, Swara, Andrew, Cloned..."
+                  value={voiceSearch}
+                  onChange={(e) => setVoiceSearch(e.target.value)}
+                />
+              </div>
+              <select className="vs-select" style={{ width: 150 }} value={localeFilter} onChange={(e) => setLocaleFilter(e.target.value)}>
+                {locales.map((loc) => (
+                  <option key={loc} value={loc}>
+                    {loc === 'all' ? 'All Languages' : loc === 'hindi-all' ? 'Hindi & Hinglish' : loc === 'custom' ? 'Cloned / Designed' : loc}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: '56vh', overflowY: 'auto' }}>
+              {filteredVoices.slice(0, 80).map((v) => {
+                const isSel = v.id === selectedVoice;
+                return (
+                  <div
+                    key={v.id}
+                    className="vs-picker-card"
+                    style={{ borderColor: isSel ? '#ffffff' : undefined }}
+                    onClick={() => {
+                      setSelectedVoice(v.id);
+                      setShowVoicePicker(false);
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
+                      <span className="vs-voice-orb" style={{ background: getVoiceOrbGradient(v.id) }} />
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontWeight: 700, fontSize: 13.5, display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <span>{v.name}</span>
+                          {v.kind === 'hindi-studio' && <span className="vs-chip" style={{ padding: '1px 7px', fontSize: 10 }}>Hindi</span>}
+                          {(v.kind === 'cloned' || v.kind === 'designed') && <span className="vs-chip" style={{ padding: '1px 7px', fontSize: 10 }}>Custom</span>}
+                        </div>
+                        <div style={{ fontSize: 11.5, color: '#8e8e98', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {v.tagline}
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="vs-btn"
+                      style={{ padding: '5px 10px', fontSize: 11.5 }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handlePreviewVoice(v);
+                      }}
+                    >
+                      <Play size={11} /> Sample
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ElevenLabs-style Model Picker Modal */}
       {showModelModal && (
