@@ -73,7 +73,7 @@ export const TTS_MODEL_TIERS: TtsModelTier[] = [
     id: 'low',
     name: 'VocalPulse Flash v2.5',
     tier: 'Low Latency',
-    badge: '~75ms • 48 kbps',
+    badge: '~75ms • 64 kbps',
     languages: 'Hindi, English & Offline',
     bestFor: ['Fast Drafts', 'Offline Mode', 'Low Data'],
     desc: 'Ultra-fast low-latency model like Eleven Flash v2.5 with offline device fallback.',
@@ -81,29 +81,29 @@ export const TTS_MODEL_TIERS: TtsModelTier[] = [
   {
     id: 'medium',
     name: 'VocalPulse Turbo v2.5',
-    tier: 'Medium • Fast',
-    badge: 'Balanced • 128 kbps',
+    tier: 'Fast Studio',
+    badge: 'Balanced • 160 kbps',
     languages: 'Hindi, Hinglish, Urdu, English',
     bestFor: ['YouTube Shorts', 'Reels', 'Podcasts'],
-    desc: 'Crisp conversational neural speech with automatic Hindi/Urdu script routing.',
+    desc: 'Balanced studio model with de-boxed vocal EQ, natural cadence & Hinglish/Urdu routing.',
   },
   {
     id: 'high',
     name: 'VocalPulse Multilingual v2',
-    tier: 'High • Studio',
-    badge: 'Popular • 192 kbps',
-    languages: '70+ Languages + Hindi Studio',
+    tier: 'High • Popular',
+    badge: 'Eleven-Grade • 192 kbps',
+    languages: '70+ Languages + Hindi Pro',
     bestFor: ['Voice Cloning', 'YouTube', 'Ads'],
-    desc: 'Emotionally rich human voices with broadcast clarity EQ & compression.',
+    desc: 'Flagship multilingual emotional stability, sentence breathing & close-mic warmth.',
   },
   {
     id: 'ultra',
-    name: 'VocalPulse Cinema v3',
-    tier: 'Ultra High',
-    badge: 'Best • 320 kbps',
-    languages: 'Expressive & Multilingual Pro',
+    name: 'VocalPulse Eleven v3 (HD Cinema)',
+    tier: 'Ultra High • Best',
+    badge: 'Master • 320 kbps',
+    languages: 'All Multilingual & Expressive HD',
     bestFor: ['Audiobooks', 'Cinema', 'Voice Design'],
-    desc: 'Flagship ElevenLabs-style human realism with warm resonance and 320kbps mastering.',
+    desc: 'Maximum ElevenLabs-style human realism with breath pauses, chest resonance & 320kbps mastering.',
   },
 ];
 
@@ -231,20 +231,25 @@ export function isNativeCapacitor(): boolean {
 }
 
 const CURATED_PERSONAS: Record<string, [string, string, string, string]> = {
+  'en-US-AndrewMultilingualNeural': ['Andrew Pro (Multilingual)', 'Eleven-style warm narrator • English, Hindi & 40+ languages', 'en-US', 'Male'],
+  'en-US-AvaMultilingualNeural': ['Ava Pro (Multilingual)', 'Silky conversational female • English, Hindi & 40+ languages', 'en-US', 'Female'],
+  'en-US-BrianMultilingualNeural': ['Brian Cinema (Multilingual)', 'Deep documentary & trailer voice • English, Hindi & more', 'en-US', 'Male'],
+  'en-US-EmmaMultilingualNeural': ['Emma Velvet (Multilingual)', 'Soft intimate podcast female • English, Hindi & more', 'en-US', 'Female'],
+  'en-AU-WilliamMultilingualNeural': ['William Pro (Multilingual)', 'Warm international storyteller • English, Hindi & more', 'en-AU', 'Male'],
   'hi-IN-MadhurNeural': ['Madhur (Hindi)', 'Warm, natural Hindi male • Narration & Stories', 'hi-IN', 'Male'],
   'hi-IN-SwaraNeural': ['Swara (Hindi)', 'Expressive Hindi female • Storytelling & Promos', 'hi-IN', 'Female'],
-  'en-IN-NeerjaExpressiveNeural': ['Neerja (Indian)', 'Expressive Indian English female • Commercials', 'en-IN', 'Female'],
+  'en-IN-NeerjaExpressiveNeural': ['Neerja Expressive (Indian)', 'Expressive Indian English female • Commercials & Promos', 'en-IN', 'Female'],
   'en-IN-PrabhatNeural': ['Prabhat (Indian)', 'Confident Indian English male • Business & News', 'en-IN', 'Male'],
   'ur-IN-GulNeural': ['Gul (Hindustani/Urdu)', 'Warm Indian Urdu/Hindi female • Poetry & Drama', 'ur-IN', 'Female'],
   'ur-IN-SalmanNeural': ['Salman (Hindustani/Urdu)', 'Clear Indian Urdu/Hindi male • Narration', 'ur-IN', 'Male'],
-  'en-US-AndrewMultilingualNeural': ['Andrew (Multilingual)', 'Warm male • Speaks English, Hindi & 40+ languages', 'en-US', 'Male'],
-  'en-US-AvaMultilingualNeural': ['Ava (Multilingual)', 'Expressive female • Speaks English, Hindi & 40+ languages', 'en-US', 'Female'],
-  'en-US-BrianMultilingualNeural': ['Brian (Multilingual)', 'Deep documentary male • English, Hindi & more', 'en-US', 'Male'],
-  'en-US-EmmaMultilingualNeural': ['Emma (Multilingual)', 'Bright friendly female • English, Hindi & more', 'en-US', 'Female'],
   'en-US-AriaNeural': ['Aria', 'Crisp, clear US female • Podcasts & Tutorials', 'en-US', 'Female'],
   'en-US-GuyNeural': ['Guy', 'Natural conversational US male • Casual & Tech', 'en-US', 'Male'],
+  'en-US-ChristopherNeural': ['Christopher', 'Authoritative deep US male • News & Explainers', 'en-US', 'Male'],
+  'en-US-SteffanNeural': ['Steffan', 'Balanced modern US male • Audiobooks & Tech', 'en-US', 'Male'],
   'en-GB-SoniaNeural': ['Sonia', 'Polished British female • Audiobook & Luxury', 'en-GB', 'Female'],
   'en-GB-RyanNeural': ['Ryan', 'Smooth British male • Cinema & Narration', 'en-GB', 'Male'],
+  'en-GB-HollieNeural': ['Hollie', 'Warm British female • Storytelling & Calm', 'en-GB', 'Female'],
+  'en-GB-OliverNeural': ['Oliver', 'Crisp British male • Documentary & Education', 'en-GB', 'Male'],
   'ur-PK-UzmaNeural': ['Uzma (Urdu)', 'Clear Urdu female • Poetry & Narration', 'ur-PK', 'Female'],
   'ur-PK-AsadNeural': ['Asad (Urdu)', 'Deep Urdu male • Documentary & Storytelling', 'ur-PK', 'Male'],
 };
@@ -266,6 +271,10 @@ interface PresetHindiVoice {
 }
 
 const PRESET_HINDI_VOICES: PresetHindiVoice[] = [
+  { id: 'preset_hi_arjun', kind: 'hindi-studio', name: 'Arjun (Hinglish Eleven Pro)', tagline: 'Most natural human Hinglish/Hindi narrator • Warm close-mic tone', baseVoice: 'en-US-AndrewMultilingualNeural', gender: 'Male', accent: 'hi-IN', rate: -2, pitch: 0, formantShift: -0.02, bassDb: 2.2, trebleDb: 1.4, reverb: false },
+  { id: 'preset_hi_zara', kind: 'hindi-studio', name: 'Zara (Hindi Storytelling Pro)', tagline: 'Eleven-style silky Hindi & Hinglish female • Stories & Reels', baseVoice: 'en-US-AvaMultilingualNeural', gender: 'Female', accent: 'hi-IN', rate: -3, pitch: 0, formantShift: 0.0, bassDb: 1.8, trebleDb: 1.6, reverb: false },
+  { id: 'preset_hi_dev', kind: 'hindi-studio', name: 'Dev (Cinema Documentary Pro)', tagline: 'Deep velvet Hindi/English trailer & documentary baritone', baseVoice: 'en-US-BrianMultilingualNeural', gender: 'Male', accent: 'hi-IN', rate: -6, pitch: 0, formantShift: -0.04, bassDb: 3.0, trebleDb: 1.2, reverb: true },
+  { id: 'preset_hi_sana', kind: 'hindi-studio', name: 'Sana (Soft Podcast Pro)', tagline: 'Intimate, lifelike Hindi/English podcast & audiobook female', baseVoice: 'en-US-EmmaMultilingualNeural', gender: 'Female', accent: 'hi-IN', rate: -4, pitch: 0, formantShift: 0.01, bassDb: 1.6, trebleDb: 1.4, reverb: false },
   { id: 'preset_hi_kabir', kind: 'hindi-studio', name: 'Kabir (Hindi Deep)', tagline: 'Deep Hindi documentary male • Heavy bass & warm baritone', baseVoice: 'hi-IN-MadhurNeural', gender: 'Male', accent: 'hi-IN', rate: -6, pitch: -8, formantShift: -0.06, bassDb: 3.5, trebleDb: 1.0, reverb: false },
   { id: 'preset_hi_rohan', kind: 'hindi-studio', name: 'Rohan (Hindi Energetic)', tagline: 'Energetic Hindi YouTube & Shorts male • Fast & crisp', baseVoice: 'hi-IN-MadhurNeural', gender: 'Male', accent: 'hi-IN', rate: 10, pitch: 4, formantShift: 0.03, bassDb: 0.5, trebleDb: 2.5, reverb: false },
   { id: 'preset_hi_vikram', kind: 'hindi-studio', name: 'Vikram (Hindi Thriller)', tagline: 'Dramatic Hindi suspense & cinema male • Rich resonance', baseVoice: 'hi-IN-MadhurNeural', gender: 'Male', accent: 'hi-IN', rate: -10, pitch: -11, formantShift: -0.08, bassDb: 4.0, trebleDb: 0.5, reverb: true },
@@ -585,6 +594,9 @@ export async function standaloneGenerate(params: {
   volume: number;
   quality?: QualityTier;
 }): Promise<HistoryEntry> {
+  if (!getStandaloneSessionUser()) {
+    throw new Error('Please Sign Up or Log In before generating voice.');
+  }
   const t0 = performance.now();
   const synth = await synthesizeAudioBytes(params.text, params.voice, params.rate, params.pitch, params.volume);
   const latencyMs = Math.round(performance.now() - t0);
@@ -622,6 +634,9 @@ export async function standaloneGenerateDialogue(params: {
   title: string;
   lines: { speaker: string; voice: string; text: string; rate: number; pitch: number }[];
 }): Promise<HistoryEntry> {
+  if (!getStandaloneSessionUser()) {
+    throw new Error('Please Sign Up or Log In before generating voice.');
+  }
   const t0 = performance.now();
   const chunks: Uint8Array[] = [];
   let mimeType = 'audio/mpeg';
@@ -800,6 +815,9 @@ export async function standaloneCloneVoice(params: {
   notes: string;
   sampleText: string;
 }): Promise<{ voice: CustomVoice; preview: HistoryEntry }> {
+  if (!getStandaloneSessionUser()) {
+    throw new Error('Please Sign Up or Log In before cloning a voice.');
+  }
   const analysis = await analyzeBrowserAudio(params.file);
   const resolvedGender = params.gender === 'Auto' ? analysis.inferredGender : params.gender;
   const baseVoice = pickBaseVoice(resolvedGender, params.accent, params.notes);
@@ -854,6 +872,9 @@ export async function standaloneDesignVoice(params: {
   sampleText: string;
   saveVoice: boolean;
 }): Promise<{ voice?: CustomVoice; preview: HistoryEntry }> {
+  if (!getStandaloneSessionUser()) {
+    throw new Error('Please Sign Up or Log In before designing or generating voice.');
+  }
   const p = params.prompt.toLowerCase();
   let resolvedGender = params.gender;
   if (p.includes('female') || p.includes('woman') || p.includes('girl')) resolvedGender = 'Female';

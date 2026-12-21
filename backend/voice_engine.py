@@ -10,7 +10,18 @@ import numpy as np
 
 
 def find_ffmpeg() -> Optional[str]:
-    return shutil.which("ffmpeg")
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    try:
+        import imageio_ffmpeg  # type: ignore
+
+        exe = imageio_ffmpeg.get_ffmpeg_exe()
+        if exe and Path(exe).exists():
+            return exe
+    except Exception:
+        pass
+    return None
 
 
 def _decode_wav_samples(wav_path: Path) -> Tuple[np.ndarray, int]:
@@ -225,6 +236,44 @@ def design_voice_params(
     }
 
 
+_SILENCE_CACHE: Dict[int, bytes] = {}
+
+
+def get_silence_mp3(duration_ms: int = 220) -> bytes:
+    """Return a cached silent MP3 segment for natural human pause pacing between sentences."""
+    if duration_ms in _SILENCE_CACHE:
+        return _SILENCE_CACHE[duration_ms]
+    ffmpeg_bin = find_ffmpeg()
+    if not ffmpeg_bin:
+        return b""
+    sec = max(0.05, min(1.5, duration_ms / 1000.0))
+    cmd = [
+        ffmpeg_bin,
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "anullsrc=r=24000:cl=mono",
+        "-t",
+        f"{sec:.3f}",
+        "-codec:a",
+        "libmp3lame",
+        "-b:a",
+        "48k",
+        "-f",
+        "mp3",
+        "pipe:1",
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, timeout=10)
+        if proc.returncode == 0 and proc.stdout:
+            _SILENCE_CACHE[duration_ms] = proc.stdout
+            return proc.stdout
+    except Exception:
+        pass
+    return b""
+
+
 def apply_dsp_to_mp3(
     input_mp3: Path,
     output_mp3: Path,
@@ -233,67 +282,77 @@ def apply_dsp_to_mp3(
     treble_db: float = 0.0,
     reverb: bool = False,
     quality: str = "medium",
+    style: str = "natural",
 ) -> None:
-    """Apply studio EQ, formant depth shaping, broadcast compression & bitrate mastering (low -> ultra)."""
+    """Apply ElevenLabs-grade studio mastering: 44.1kHz warmth, de-box EQ, air silk, compression & bitrate scaling."""
     q = (quality or "medium").lower()
     if q == "low":
         shutil.copyfile(input_mp3, output_mp3)
         return
 
-    extra_bass = 0.0
-    extra_treble = 0.0
-    bitrate = "128k"
-    force_master = False
+    s = (style or "natural").lower()
+    extra_bass = 0.8
+    extra_treble = 1.0
+    debox_db = -0.9
+    air_db = 0.6
+    bitrate = "160k"
     if q == "high":
-        extra_bass = 0.8
-        extra_treble = 1.4
+        extra_bass = 1.5
+        extra_treble = 1.5
+        debox_db = -1.6
+        air_db = 1.3
         bitrate = "192k"
-        force_master = True
     elif q == "ultra":
-        extra_bass = 1.6
-        extra_treble = 2.0
+        extra_bass = 2.2
+        extra_treble = 1.8
+        debox_db = -2.0
+        air_db = 1.8
         bitrate = "320k"
-        force_master = True
+
+    if "warm" in s or "doc" in s or "cinema" in s:
+        extra_bass += 0.9
+        air_db = max(0.4, air_db - 0.3)
+    elif "energetic" in s or "promo" in s or "shorts" in s:
+        extra_treble += 0.8
+        air_db += 0.6
 
     eff_bass = bass_db + extra_bass
     eff_treble = treble_db + extra_treble
-    eff_reverb = reverb or (q == "ultra" and abs(bass_db) >= 0.5)
-
-    needs_dsp = (
-        force_master
-        or abs(formant_shift) > 0.01
-        or abs(eff_bass) > 0.3
-        or abs(eff_treble) > 0.3
-        or eff_reverb
-    )
-    if not needs_dsp:
-        shutil.copyfile(input_mp3, output_mp3)
-        return
-
-    filters = []
-    # Formant / vocal tract depth shift preserving tempo
-    if abs(formant_shift) > 0.01:
-        factor = max(0.84, min(1.18, 1.0 + formant_shift))
-        sr = 24000
-        new_sr = int(sr * factor)
-        tempo = 1.0 / factor
-        tempo = max(0.5, min(2.0, tempo))
-        filters.append(f"aresample={sr},asetrate={new_sr},aresample={sr},atempo={tempo:.4f}")
-
-    if abs(eff_bass) > 0.3:
-        filters.append(f"equalizer=f=130:width_type=o:width=1.4:g={eff_bass:.1f}")
-    if abs(eff_treble) > 0.3:
-        filters.append(f"equalizer=f=4200:width_type=o:width=1.6:g={eff_treble:.1f}")
-    if eff_reverb:
-        filters.append("aecho=0.8:0.88:24:0.14")
-
-    # Gentle broadcast compression/normalization
-    filters.append("acompressor=threshold=-18dB:ratio=2.4:attack=15:release=120")
+    eff_reverb = reverb or (q == "ultra" and abs(bass_db) >= 1.5)
 
     ffmpeg_bin = find_ffmpeg()
     if not ffmpeg_bin:
         shutil.copyfile(input_mp3, output_mp3)
         return
+
+    filters = ["aresample=44100"]
+
+    # Formant / vocal tract depth shift preserving tempo
+    if abs(formant_shift) > 0.01:
+        factor = max(0.84, min(1.18, 1.0 + formant_shift))
+        sr = 44100
+        new_sr = int(sr * factor)
+        tempo = max(0.5, min(2.0, 1.0 / factor))
+        filters.append(f"asetrate={new_sr},aresample={sr},atempo={tempo:.4f}")
+
+    # Sub-rumble clean + remove synthetic mid-boxiness
+    filters.append("highpass=f=68")
+    filters.append(f"equalizer=f=360:width_type=o:width=1.1:g={debox_db:.1f}")
+
+    # Close-mic chest resonance & silky presence
+    if abs(eff_bass) > 0.2:
+        filters.append(f"lowshelf=f=150:g={eff_bass:.1f}")
+    if abs(eff_treble) > 0.2:
+        filters.append(f"equalizer=f=3200:width_type=o:width=1.3:g={eff_treble:.1f}")
+    if air_db > 0.2:
+        filters.append(f"highshelf=f=8500:g={air_db:.1f}")
+
+    if eff_reverb:
+        filters.append("aecho=0.8:0.88:22:0.11")
+
+    # Studio condenser vocal glue & peak protection
+    filters.append("acompressor=threshold=-19dB:ratio=2.6:attack=12:release=140:makeup=1.5")
+    filters.append("alimiter=limit=0.95")
 
     cmd = [
         ffmpeg_bin,
@@ -302,6 +361,8 @@ def apply_dsp_to_mp3(
         str(input_mp3),
         "-af",
         ",".join(filters),
+        "-ar",
+        "44100",
         "-codec:a",
         "libmp3lame",
         "-b:a",

@@ -188,6 +188,7 @@ export function App() {
   const [volume, setVolume] = useState(0);
   const [fastStream, setFastStream] = useState(true);
   const [qualityTier, setQualityTier] = useState<QualityTier>('high');
+  const [voiceStyle, setVoiceStyle] = useState<string>('Natural');
   const [latencyLabel, setLatencyLabel] = useState<string | null>(null);
   const [generating, setGenerating] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -283,10 +284,23 @@ export function App() {
     return tok ? { ...extra, Authorization: `Bearer ${tok}` } : { ...extra };
   };
 
-  const resolveAudioUrl = (audioUrl: string) =>
-    audioUrl.startsWith('http') || audioUrl.startsWith('blob:') || audioUrl.startsWith('data:')
-      ? audioUrl
-      : apiUrl(audioUrl);
+  const resolveAudioUrl = (audioUrl: string) => {
+    if (audioUrl.startsWith('http') || audioUrl.startsWith('blob:') || audioUrl.startsWith('data:')) {
+      return audioUrl;
+    }
+    const base = apiUrl(audioUrl);
+    const tok = authToken.trim();
+    if (!tok || base.includes('token=')) return base;
+    return `${base}${base.includes('?') ? '&' : '?'}token=${encodeURIComponent(tok)}`;
+  };
+
+  const requireSignedIn = (): boolean => {
+    if (authUser) return true;
+    setAuthMode('signup');
+    setShowAuthModal(true);
+    setError('Please Sign Up or Log In before generating voice.');
+    return false;
+  };
 
   const shouldUseStandalone = (overrideUrl?: string) => {
     const activeUrl = (overrideUrl ?? serverUrl).trim();
@@ -525,6 +539,7 @@ export function App() {
           pitch: targetPitch,
           volume: targetVolume,
           quality: qualityTier,
+          style: voiceStyle,
         }),
       });
       if (!res.ok) {
@@ -547,6 +562,7 @@ export function App() {
   };
 
   const handleGenerateSpeech = async () => {
+    if (!requireSignedIn()) return;
     if (!text.trim()) return;
     setError(null);
     setNotice(null);
@@ -556,13 +572,12 @@ export function App() {
       currentVoiceObj?.kind === 'designed' ||
       currentVoiceObj?.kind === 'hindi-studio';
 
-    // Use buffered DSP synthesis when quality tier >= High, custom EQ/formant active, long script, or standalone device mode
+    // Use buffered ElevenLabs-style DSP mastering when quality tier >= Medium, custom EQ/formant active, long script, or standalone device mode
     if (
       standaloneMode ||
       isNativeCapacitor() ||
       !fastStream ||
-      qualityTier === 'high' ||
-      qualityTier === 'ultra' ||
+      qualityTier !== 'low' ||
       isDspProfile ||
       text.trim().length > 1800
     ) {
@@ -579,6 +594,7 @@ export function App() {
       pitch: String(pitch),
       volume: String(volume),
       id: trackId,
+      token: authToken.trim(),
     });
     const streamUrl = apiUrl(`/api/stream?${params.toString()}`);
     const downloadUrl = apiUrl(`/api/audio/voice_${trackId}.mp3`);
@@ -642,6 +658,7 @@ export function App() {
   };
 
   const handlePreviewVoice = async (voice: VoiceInfo) => {
+    if (!requireSignedIn()) return;
     setError(null);
     const isHindi =
       voice.locale.startsWith('hi') ||
@@ -689,6 +706,7 @@ export function App() {
   };
 
   const handleCloneSubmit = async () => {
+    if (!requireSignedIn()) return;
     if (!cloneFile || !cloneName.trim()) {
       setError('Please record or upload a voice sample and enter a voice name.');
       return;
@@ -747,6 +765,7 @@ export function App() {
   };
 
   const handleDesignVoice = async (saveVoice: boolean) => {
+    if (!requireSignedIn()) return;
     if (!designName.trim() || !designPrompt.trim()) {
       setError('Please enter a voice name and description prompt.');
       return;
@@ -841,6 +860,7 @@ export function App() {
   };
 
   const handleGenerateDialogue = async () => {
+    if (!requireSignedIn()) return;
     const valid = dialogueLines.filter((l) => l.text.trim().length > 0);
     if (valid.length === 0) return;
     setGenerating(true);
@@ -1349,8 +1369,8 @@ export function App() {
                     disabled={generating || !text.trim()}
                     onClick={handleGenerateSpeech}
                   >
-                    {generating ? <Loader2 size={15} className="spin" /> : <Sparkles size={15} />}
-                    {generating ? 'Generating...' : 'Generate speech'}
+                    {generating ? <Loader2 size={15} className="spin" /> : !authUser ? <LogIn size={15} /> : <Sparkles size={15} />}
+                    {generating ? 'Generating...' : !authUser ? 'Sign up to generate' : 'Generate speech'}
                   </button>
                 </div>
               </div>
@@ -1429,18 +1449,27 @@ export function App() {
                   <div>
                     <div style={{ fontSize: 12, fontWeight: 600, color: '#b4b4be', marginBottom: 6 }}>Style</div>
                     <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
-                      {TONE_PRESETS.map((tp) => (
-                        <button
-                          key={tp.label}
-                          className="vs-chip"
-                          onClick={() => {
-                            setRate(tp.rate);
-                            setPitch(tp.pitch);
-                          }}
-                        >
-                          {tp.label}
-                        </button>
-                      ))}
+                      {TONE_PRESETS.map((tp) => {
+                        const isStyleActive = voiceStyle === tp.label;
+                        return (
+                          <button
+                            key={tp.label}
+                            className="vs-chip"
+                            style={{
+                              borderColor: isStyleActive ? '#ffffff' : undefined,
+                              color: isStyleActive ? '#ffffff' : undefined,
+                              background: isStyleActive ? '#1b1b20' : undefined,
+                            }}
+                            onClick={() => {
+                              setVoiceStyle(tp.label);
+                              setRate(tp.rate);
+                              setPitch(tp.pitch);
+                            }}
+                          >
+                            {tp.label}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
 

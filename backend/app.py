@@ -25,6 +25,7 @@ from .voice_engine import (
     analyze_voice_sample,
     apply_dsp_to_mp3,
     design_voice_params,
+    get_silence_mp3,
     pick_base_voice,
 )
 
@@ -42,26 +43,91 @@ DIST_DIR = BASE_DIR / "frontend" / "dist"
 auth_manager = CloudAuthManager(DATA_DIR)
 
 CURATED_PERSONAS = {
+    "en-US-AndrewMultilingualNeural": ("Andrew Pro (Multilingual)", "Eleven-style warm narrator • English, Hindi & 40+ languages"),
+    "en-US-AvaMultilingualNeural": ("Ava Pro (Multilingual)", "Silky conversational female • English, Hindi & 40+ languages"),
+    "en-US-BrianMultilingualNeural": ("Brian Cinema (Multilingual)", "Deep documentary & trailer voice • English, Hindi & more"),
+    "en-US-EmmaMultilingualNeural": ("Emma Velvet (Multilingual)", "Soft intimate podcast female • English, Hindi & more"),
+    "en-AU-WilliamMultilingualNeural": ("William Pro (Multilingual)", "Warm international storyteller • English, Hindi & more"),
     "hi-IN-MadhurNeural": ("Madhur (Hindi)", "Warm, natural Hindi male • Narration & Stories"),
     "hi-IN-SwaraNeural": ("Swara (Hindi)", "Expressive Hindi female • Storytelling & Promos"),
-    "en-IN-NeerjaExpressiveNeural": ("Neerja (Indian)", "Expressive Indian English female • Commercials"),
+    "en-IN-NeerjaExpressiveNeural": ("Neerja Expressive (Indian)", "Expressive Indian English female • Commercials & Promos"),
     "en-IN-PrabhatNeural": ("Prabhat (Indian)", "Confident Indian English male • Business & News"),
     "ur-IN-GulNeural": ("Gul (Hindustani/Urdu)", "Warm Indian Urdu/Hindi female • Poetry & Drama"),
     "ur-IN-SalmanNeural": ("Salman (Hindustani/Urdu)", "Clear Indian Urdu/Hindi male • Narration"),
-    "en-US-AndrewMultilingualNeural": ("Andrew (Multilingual)", "Warm male • Speaks English, Hindi & 40+ languages"),
-    "en-US-AvaMultilingualNeural": ("Ava (Multilingual)", "Expressive female • Speaks English, Hindi & 40+ languages"),
-    "en-US-BrianMultilingualNeural": ("Brian (Multilingual)", "Deep documentary male • English, Hindi & more"),
-    "en-US-EmmaMultilingualNeural": ("Emma (Multilingual)", "Bright friendly female • English, Hindi & more"),
     "en-US-AriaNeural": ("Aria", "Crisp, clear US female • Podcasts & Tutorials"),
     "en-US-GuyNeural": ("Guy", "Natural conversational US male • Casual & Tech"),
+    "en-US-ChristopherNeural": ("Christopher", "Authoritative deep US male • News & Explainers"),
+    "en-US-SteffanNeural": ("Steffan", "Balanced modern US male • Audiobooks & Tech"),
     "en-GB-SoniaNeural": ("Sonia", "Polished British female • Audiobook & Luxury"),
     "en-GB-RyanNeural": ("Ryan", "Smooth British male • Cinema & Narration"),
+    "en-GB-HollieNeural": ("Hollie", "Warm British female • Storytelling & Calm"),
+    "en-GB-OliverNeural": ("Oliver", "Crisp British male • Documentary & Education"),
     "ur-PK-UzmaNeural": ("Uzma (Urdu)", "Clear Urdu female • Poetry & Narration"),
     "ur-PK-AsadNeural": ("Asad (Urdu)", "Deep Urdu male • Documentary & Storytelling"),
 }
 
-# Built-in studio-tuned Hindi voice personas (distinct pitch, vocal depth & EQ)
+# Built-in studio-tuned Hindi & Hinglish voice personas (ElevenLabs-inspired acoustic profiles)
 PRESET_HINDI_VOICES: List[dict] = [
+    {
+        "id": "preset_hi_arjun",
+        "kind": "hindi-studio",
+        "name": "Arjun (Hinglish Eleven Pro)",
+        "tagline": "Most natural human Hinglish/Hindi narrator • Warm close-mic tone",
+        "baseVoice": "en-US-AndrewMultilingualNeural",
+        "gender": "Male",
+        "accent": "hi-IN",
+        "rate": -2,
+        "pitch": 0,
+        "formantShift": -0.02,
+        "bassDb": 2.2,
+        "trebleDb": 1.4,
+        "reverb": False,
+    },
+    {
+        "id": "preset_hi_zara",
+        "kind": "hindi-studio",
+        "name": "Zara (Hindi Storytelling Pro)",
+        "tagline": "Eleven-style silky Hindi & Hinglish female • Stories & Reels",
+        "baseVoice": "en-US-AvaMultilingualNeural",
+        "gender": "Female",
+        "accent": "hi-IN",
+        "rate": -3,
+        "pitch": 0,
+        "formantShift": 0.0,
+        "bassDb": 1.8,
+        "trebleDb": 1.6,
+        "reverb": False,
+    },
+    {
+        "id": "preset_hi_dev",
+        "kind": "hindi-studio",
+        "name": "Dev (Cinema Documentary Pro)",
+        "tagline": "Deep velvet Hindi/English trailer & documentary baritone",
+        "baseVoice": "en-US-BrianMultilingualNeural",
+        "gender": "Male",
+        "accent": "hi-IN",
+        "rate": -6,
+        "pitch": 0,
+        "formantShift": -0.04,
+        "bassDb": 3.0,
+        "trebleDb": 1.2,
+        "reverb": True,
+    },
+    {
+        "id": "preset_hi_sana",
+        "kind": "hindi-studio",
+        "name": "Sana (Soft Podcast Pro)",
+        "tagline": "Intimate, lifelike Hindi/English podcast & audiobook female",
+        "baseVoice": "en-US-EmmaMultilingualNeural",
+        "gender": "Female",
+        "accent": "hi-IN",
+        "rate": -4,
+        "pitch": 0,
+        "formantShift": 0.01,
+        "bassDb": 1.6,
+        "trebleDb": 1.4,
+        "reverb": False,
+    },
     {
         "id": "preset_hi_kabir",
         "kind": "hindi-studio",
@@ -243,6 +309,17 @@ app.add_middleware(
 app.include_router(build_auth_router(auth_manager))
 
 
+def require_auth_user(request: Request) -> dict:
+    """Require an authenticated user session before allowing any voice generation."""
+    user = auth_manager.get_user_from_request(request)
+    if not user:
+        raise HTTPException(
+            status_code=401,
+            detail="Please Sign Up or Log In before generating voice.",
+        )
+    return user
+
+
 def resolve_user_storage(request: Optional[Request]) -> Tuple[Path, Path, Path, Path, Path, str]:
     """Return user-scoped (outputs_dir, voices_dir, samples_dir, history_file, custom_voices_file, user_id)."""
     user = auth_manager.get_user_from_request(request) if request is not None else None
@@ -264,7 +341,8 @@ class GenerateRequest(BaseModel):
     rate: int = Field(0, ge=-50, le=75)
     pitch: int = Field(0, ge=-30, le=30)
     volume: int = Field(0, ge=-50, le=50)
-    quality: str = "medium"
+    quality: str = "high"
+    style: str = "natural"
 
 
 TTS_MODEL_TIERS = [
@@ -272,7 +350,7 @@ TTS_MODEL_TIERS = [
         "id": "low",
         "name": "VocalPulse Flash v2.5",
         "tier": "Low Latency",
-        "badge": "~75ms • 48 kbps",
+        "badge": "~75ms • 64 kbps",
         "languages": "Hindi, English & Offline Device",
         "bestFor": ["Real-time drafts", "Offline TTS", "Low data"],
         "desc": "Ultra-fast conversational model like Eleven Flash v2.5 with automatic offline fallback.",
@@ -280,29 +358,29 @@ TTS_MODEL_TIERS = [
     {
         "id": "medium",
         "name": "VocalPulse Turbo v2.5",
-        "tier": "Medium • Fast",
-        "badge": "Balanced • 128 kbps",
+        "tier": "Fast Studio",
+        "badge": "Balanced • 160 kbps",
         "languages": "Hindi, Hinglish, Urdu, English",
         "bestFor": ["YouTube Shorts", "Reels", "Podcasts"],
-        "desc": "High-quality balanced neural model with crisp pacing and automatic Hindi/Urdu routing.",
+        "desc": "Balanced studio model with de-boxed vocal EQ, natural cadence & Hinglish/Urdu routing.",
     },
     {
         "id": "high",
         "name": "VocalPulse Multilingual v2",
-        "tier": "High • Studio",
-        "badge": "Popular • 192 kbps",
-        "languages": "70+ Languages + Hindi Studio",
+        "tier": "High • Popular",
+        "badge": "Eleven-Grade • 192 kbps",
+        "languages": "70+ Languages + Hindi Pro",
         "bestFor": ["Voice Cloning", "Narration", "Commercials"],
-        "desc": "Rich emotional stability and studio vocal compression like Eleven Multilingual v2.",
+        "desc": "Flagship multilingual emotional stability, human sentence breathing & close-mic studio warmth.",
     },
     {
         "id": "ultra",
-        "name": "VocalPulse Cinema v3",
-        "tier": "Ultra High",
-        "badge": "Best • 320 kbps",
-        "languages": "All Neural + Expressive Pro",
+        "name": "VocalPulse Eleven v3 (HD Cinema)",
+        "tier": "Ultra High • Best",
+        "badge": "Master • 320 kbps",
+        "languages": "All Multilingual & Expressive HD",
         "bestFor": ["Audiobooks", "Documentaries", "Voice Design"],
-        "desc": "Flagship expressive realism with deep warm resonance, clarity EQ, and 320kbps mastering.",
+        "desc": "Maximum human realism with natural breath pauses, chest resonance, air silk EQ & 320kbps mastering.",
     },
 ]
 
@@ -371,8 +449,16 @@ def get_voice_profile(voice_id: str, custom_voices_file: Optional[Path] = None) 
     return None
 
 
-def make_cache_key(text: str, voice: str, rate: int, pitch: int, volume: int, quality: str = "medium") -> str:
-    payload = f"{text.strip()}|{voice}|{rate}|{pitch}|{volume}|{quality}"
+def make_cache_key(
+    text: str,
+    voice: str,
+    rate: int,
+    pitch: int,
+    volume: int,
+    quality: str = "high",
+    style: str = "natural",
+) -> str:
+    payload = f"{text.strip()}|{voice}|{rate}|{pitch}|{volume}|{quality}|{style}"
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
 
 
@@ -414,11 +500,11 @@ def resolve_safe_edge_params(
     )
 
     if script == "devanagari":
-        if not base_voice.startswith("hi-"):
+        if not base_voice.startswith("hi-") and "Multilingual" not in base_voice:
             base_voice = "hi-IN-SwaraNeural" if is_female else "hi-IN-MadhurNeural"
             label = f"{label} → Hindi"
     elif script == "arabic":
-        if not base_voice.startswith(("ur-", "ar-")):
+        if not base_voice.startswith(("ur-", "ar-")) and "Multilingual" not in base_voice:
             base_voice = "ur-IN-GulNeural" if is_female else "ur-IN-SalmanNeural"
             label = f"{label} → Urdu"
 
@@ -429,11 +515,19 @@ def resolve_safe_edge_params(
     return base_voice, eff_rate, eff_pitch, profile, label
 
 
-def split_into_fast_chunks(text: str, max_chars: int = 260) -> List[str]:
+def split_into_fast_chunks(text: str, max_chars: int = 240, sentence_mode: bool = False) -> List[str]:
     cleaned = text.strip()
-    if len(cleaned) <= max_chars:
+    if not sentence_mode and len(cleaned) <= max_chars:
         return [cleaned]
-    sentences = re.split(r"(?<=[.!?।؟])\s+", cleaned)
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?।؟…])\s+|\n+", cleaned) if s.strip()]
+    if sentence_mode and sentences:
+        out: List[str] = []
+        for s in sentences:
+            if len(s) <= max_chars:
+                out.append(s)
+            else:
+                out.extend(split_into_fast_chunks(s, max_chars=max_chars, sentence_mode=False))
+        return out or [cleaned]
     chunks: List[str] = []
     current = ""
     for sent in sentences:
@@ -517,23 +611,35 @@ async def synthesize_with_profile(
     pitch: int = 0,
     volume: int = 0,
     custom_voices_file: Optional[Path] = None,
-    quality: str = "medium",
+    quality: str = "high",
+    style: str = "natural",
 ) -> str:
     base_voice, eff_rate, eff_pitch, profile, label = resolve_safe_edge_params(
         text, voice_id, rate, pitch, custom_voices_file=custom_voices_file
     )
+    q = (quality or "high").lower()
 
     try:
-        chunks = split_into_fast_chunks(text)
+        chunks = split_into_fast_chunks(text, max_chars=240, sentence_mode=(q in ("high", "ultra")))
         if len(chunks) == 1:
             audio_bytes = await synth_raw_bytes(chunks[0], base_voice, eff_rate, eff_pitch, volume)
         else:
             parts = await asyncio.gather(
                 *[synth_raw_bytes(c, base_voice, eff_rate, eff_pitch, volume) for c in chunks]
             )
-            audio_bytes = b"".join(parts)
+            pause_ms = 230 if q == "ultra" else 170 if q == "high" else 0
+            pause_bytes = get_silence_mp3(pause_ms) if pause_ms > 0 else b""
+            if pause_bytes:
+                stitched = bytearray()
+                for idx, part in enumerate(parts):
+                    stitched.extend(part)
+                    if idx < len(parts) - 1:
+                        stitched.extend(pause_bytes)
+                audio_bytes = bytes(stitched)
+            else:
+                audio_bytes = b"".join(parts)
     except Exception as online_exc:
-        if (quality or "medium").lower() == "low":
+        if q == "low":
             wav_tmp = out_path.with_suffix(".offline.wav")
             try:
                 wav_bytes = await asyncio.to_thread(_synth_offline_pyttsx3, text, wav_tmp, eff_rate)
@@ -543,8 +649,7 @@ async def synthesize_with_profile(
                 raise online_exc
         raise
 
-    q = (quality or "medium").lower()
-    if not profile and q in ("low", "medium"):
+    if not profile and q == "low":
         out_path.write_bytes(audio_bytes)
         return label
 
@@ -559,6 +664,7 @@ async def synthesize_with_profile(
             treble_db=float(profile.get("trebleDb", 0.0)) if profile else 0.0,
             reverb=bool(profile.get("reverb", False)) if profile else False,
             quality=q,
+            style=style,
         )
     finally:
         if raw_tmp.exists():
@@ -696,6 +802,7 @@ async def stream_speech(
     volume: int = Query(0, ge=-50, le=50),
     id: Optional[str] = Query(None),
 ):
+    require_auth_user(request)
     out_dir, _, _, history_file, custom_file, uid = resolve_user_storage(request)
     cache_key = f"{uid}:{make_cache_key(text, voice, rate, pitch, volume)}"
     cached_filename = _cache_index.get(cache_key)
@@ -793,6 +900,7 @@ async def clone_voice(
     notes: str = Form(""),
     sample: UploadFile = File(...),
 ):
+    require_auth_user(request)
     _, _, samples_dir, _, custom_file, _ = resolve_user_storage(request)
     voice_id = f"clone_{uuid.uuid4().hex[:10]}"
     ext = Path(sample.filename or "sample.webm").suffix or ".webm"
@@ -839,6 +947,7 @@ async def clone_voice(
 
 @app.post("/api/design-voice")
 async def design_voice(req: VoiceDesignRequest, request: Request):
+    require_auth_user(request)
     out_dir, _, _, _, custom_file, _ = resolve_user_storage(request)
     base_voice, params = design_voice_params(
         prompt=req.prompt,
@@ -910,6 +1019,7 @@ async def design_voice(req: VoiceDesignRequest, request: Request):
 
 @app.delete("/api/custom-voices/{voice_id}")
 def delete_custom_voice(voice_id: str, request: Request):
+    require_auth_user(request)
     _, _, samples_dir, _, custom_file, _ = resolve_user_storage(request)
     items = load_json(custom_file)
     remaining = []
@@ -928,9 +1038,10 @@ def delete_custom_voice(voice_id: str, request: Request):
 
 @app.post("/api/generate")
 async def generate_speech(req: GenerateRequest, request: Request):
+    require_auth_user(request)
     t0 = time.perf_counter()
     out_dir, _, _, history_file, custom_file, uid = resolve_user_storage(request)
-    cache_key = f"{uid}:{make_cache_key(req.text, req.voice, req.rate, req.pitch, req.volume, req.quality)}"
+    cache_key = f"{uid}:{make_cache_key(req.text, req.voice, req.rate, req.pitch, req.volume, req.quality, req.style)}"
     cached_filename = _cache_index.get(cache_key)
     if cached_filename and (out_dir / cached_filename).exists():
         history = load_json(history_file)
@@ -952,6 +1063,7 @@ async def generate_speech(req: GenerateRequest, request: Request):
             volume=req.volume,
             custom_voices_file=custom_file,
             quality=req.quality,
+            style=req.style,
         )
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Voice synthesis failed: {exc}")
@@ -985,6 +1097,7 @@ async def generate_speech(req: GenerateRequest, request: Request):
 
 @app.post("/api/generate-dialogue")
 async def generate_dialogue(req: DialogueRequest, request: Request):
+    require_auth_user(request)
     t0 = time.perf_counter()
     out_dir, _, _, history_file, custom_file, _ = resolve_user_storage(request)
     file_id = uuid.uuid4().hex[:12]
@@ -1059,12 +1172,16 @@ def get_audio(filename: str, request: Request):
 
 @app.get("/api/history")
 def get_history(request: Request):
+    user = auth_manager.get_user_from_request(request)
+    if not user:
+        return {"items": []}
     _, _, _, history_file, _, _ = resolve_user_storage(request)
     return {"items": load_json(history_file)}
 
 
 @app.delete("/api/history/{item_id}")
 def delete_history_item(item_id: str, request: Request):
+    require_auth_user(request)
     out_dir, _, _, history_file, _, _ = resolve_user_storage(request)
     history = load_json(history_file)
     remaining = []

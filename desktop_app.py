@@ -441,9 +441,9 @@ class VoxCraftDesktopApp(QMainWindow):
         cfg_l.addWidget(QLabel("VOICE MODEL (LOW → ULTRA HIGH)"))
         self.quality_combo = QComboBox()
         self.quality_combo.addItem("Low • VocalPulse Flash v2.5 (Fastest / Offline)", "low")
-        self.quality_combo.addItem("Medium • VocalPulse Turbo v2.5 (Balanced)", "medium")
-        self.quality_combo.addItem("High • VocalPulse Multilingual v2 (192kbps)", "high")
-        self.quality_combo.addItem("Ultra High • VocalPulse Cinema v3 (320kbps)", "ultra")
+        self.quality_combo.addItem("Medium • VocalPulse Turbo v2.5 (Fast Studio)", "medium")
+        self.quality_combo.addItem("High • VocalPulse Multilingual v2 (Eleven-Grade)", "high")
+        self.quality_combo.addItem("Ultra High • VocalPulse Eleven v3 (HD Cinema 320kbps)", "ultra")
         self.quality_combo.setCurrentIndex(2)
         cfg_l.addWidget(self.quality_combo)
 
@@ -886,7 +886,21 @@ class VoxCraftDesktopApp(QMainWindow):
         self.rate_slider.setValue(r)
         self.pitch_slider.setValue(p)
 
+    def _ensure_signed_in(self) -> bool:
+        user = (self.cloud_session or {}).get("user")
+        if user:
+            return True
+        QMessageBox.information(
+            self,
+            "Sign Up Required",
+            "Please create an account (Sign Up) or Log In before generating voice.",
+        )
+        self._open_cloud_account_dialog()
+        return bool((self.cloud_session or {}).get("user"))
+
     def _run_synthesis(self, text: str, voice_id: str, rate: int, pitch: int, volume: int):
+        if not self._ensure_signed_in():
+            return
         if not text.strip():
             return
         self.gen_btn.setEnabled(False)
@@ -1046,6 +1060,8 @@ class VoxCraftDesktopApp(QMainWindow):
             self.clone_file_lbl.setText(f"Selected: {self.clone_sample_path.name}")
 
     def _clone_voice(self):
+        if not self._ensure_signed_in():
+            return
         if not self.clone_sample_path or not self.clone_sample_path.exists():
             QMessageBox.warning(self, "Sample Required", "Please record or browse an audio sample first.")
             return
@@ -1118,6 +1134,8 @@ class VoxCraftDesktopApp(QMainWindow):
 
     # ==================== DESIGN ====================
     def _design_voice(self, save_voice: bool):
+        if not self._ensure_signed_in():
+            return
         name = self.design_name_input.text().strip() or "Designed Voice"
         prompt = self.design_prompt_edit.toPlainText().strip()
         sample_txt = self.design_sample_edit.toPlainText().strip() or f"Hello, I am {name}."
@@ -1180,6 +1198,8 @@ class VoxCraftDesktopApp(QMainWindow):
 
     # ==================== DIALOGUE ====================
     def _generate_dialogue(self):
+        if not self._ensure_signed_in():
+            return
         lines = []
         for _card, sp, vc, txt in self.dialogue_rows:
             t = txt.toPlainText().strip()
